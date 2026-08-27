@@ -1,6 +1,7 @@
 import requests # noqa: I001
 from datetime import datetime, timedelta, UTC
 import calendar
+from collections import defaultdict
 
 class Video_Downloader:
 	def __init__(
@@ -28,11 +29,11 @@ class Video_Downloader:
 
 \033[1;36mTRACKMAN BASEBALL B1 PORTABLE UNIT VIDEO DOWNLOADER
 
-\033[37m=====================================================================\n\033[0m""")
+\033[37m=====================================================================\033[0m""")
 
 		# Optional instructions (only if default credentials unmodified)
 		if (self.identifier == "REPLACE ME") & (self.client_secret == "REPLACE ME"):
-			print("""\033[33mPlease provide your Trackman Data API credentials. Credentials can be
+			print("""\n\033[33mPlease provide your Trackman Data API credentials. Credentials can be
 generated at: \033[34mhttps://teamportal.trackmanbaseball.com/dataIntegration.
 
 \033[33mIf you do not wish to manually input your credentials every time you
@@ -105,7 +106,7 @@ Check your credentials and try again.\n\033[0m""")
 		response_data = response.json()
 		self.access_token = response_data["access_token"]
 
-		print("\033[1;32mAuthentication was successful.\033[0m")
+		print("\033[1;32mAuthentication was successful.\n\033[0m")
 
 	def get_practice_sessions(self, month: int | str = "current", year: int | str = "current") -> None | list:
 		"""
@@ -127,9 +128,9 @@ Check your credentials and try again.\n\033[0m""")
 
 		previous_month_day = calendar.monthrange(year, month)[1] - 1 # 2nd to last day
 
-		month_full = calendar.month_name[11]
+		month_full = calendar.month_name[month]
 
-		print(f"\033[33mRetrieving practice sessions for \033[1;37m{month_full} {year}\033[0;33m...\033[0m")
+		print(f"\033[33mRetrieving practice sessions for \033[1;37m{month_full} {year}\033[0;33m...\n\033[0m")
 
 		# Broken in 2 since requests are limited to 30 days at a time.
 		# Includes some of previous and next months to avoid weird time
@@ -164,7 +165,7 @@ Check your credentials and try again.\n\033[0m""")
 			response = requests.post(url, headers=headers, json=data)
 
 			if response.status_code != 200:
-				print(f"\033[1;31mSomething went wrong ({response.status_code}). Restart the program to try again.\033[0m")
+				print(f"\033[1;31mSomething went wrong ({response.status_code}). Restart the program to try again.\n\033[0m")
 
 				self.keep_going = False
 				return
@@ -196,7 +197,10 @@ Check your credentials and try again.\n\033[0m""")
 			if datetime_object.month == self.session_month.month and datetime_object.year == self.session_month.year:
 				self.sessions_list.append(practice_session)
 
-	def get_session_data(self) -> None:
+	def get_session_play_data(self) -> None:
+		"""
+		Gets basic data for each session (pitcher names, pitch counts).
+		"""
 		headers = {
 			"Authorization": f"Bearer {self.access_token}"
 		}
@@ -210,43 +214,126 @@ Check your credentials and try again.\n\033[0m""")
 			response = requests.get(url, headers=headers)
 
 			response_data = response.json()
-			pitch_count = len(response_data)
-			pitchers_raw = []
+
+			data_by_pitcher = defaultdict(list)
 
 			for pitch in response_data:
-				last_name = pitch["pitcher"]["pitcher"].split(", ")[0]
-				pitchers_raw.append(last_name)
+				# Name cleanup
+				name = pitch["pitcher"]["pitcher"].split(", ", 1)
+				last_name = pitch["pitcher"]["last_name"] = name[0]
+				display_name = pitch["pitcher"]["display_name"] = f"{name[1]} {last_name}" # First Last instead of Last, First
+				
+				data_by_pitcher[display_name].append(pitch)
 
-			# Deduplicate pitchers with set
-			pitchers_raw = set(pitchers_raw)
+			summary = []
 
-			# Back to list, sort alphabetically
-			pitchers = sorted(pitchers_raw)
+			for display_name, pitches in data_by_pitcher.items():
+				last_name = pitches[0]["pitcher"]["last_name"]
+				summary.append(f"{last_name} ({len(pitches)})")
 
 			current_session_data = {
 				"session_id": session["sessionId"],
-				"pitches": pitch_count,
-				"pitchers": pitchers
+				"summary": summary,
+				"data": data_by_pitcher
 			}
 
 			self.session_data.append(current_session_data)
 
-	def get_practice_sessions_list(self) -> None:
-		sessions_list_temporary = self.get_practice_sessions()
+	def print_sessions_list(self) -> None:
+		"""
+		Print a list of all sessions and the pitchers that threw in them.
+		"""
+		session_number = 1
+
+		print("\033[1;33mSESSIONS\033[0m")
+
+		if len(self.sessions_list) <= 1:
+			print("No sessions found.")
+
+		for session in self.sessions_list:
+			pitcher_list = ", ".join(pitcher for pitcher in self.session_data[session_number - 1]["summary"])
+
+			print(f"[{session_number:02d}] {session["gameDateLocalPretty"]} ({pitcher_list})")
+			session_number += 1
+
+		print("\033[0m")
+
+	def get_practice_sessions_list(self, month: int | str = "current", year: int | str = "current") -> None:
+		"""
+		Runs all functions needed to generate practice session list.
+		"""
+		sessions_list_temporary = self.get_practice_sessions(month, year)
 
 		if not self.keep_going:
 			return
 
 		self.filter_sessions(sessions_list_temporary)
-		self.get_session_data()
+		self.get_session_play_data()
+		self.print_sessions_list()
 
-		session_number = 1
+	def get_session_pitch_data(self, session_id) -> None:
+		"""
+		Gets ball flight data for pitches in a session.
+		"""
+		url = f"https://dataapi.trackmanbaseball.com/api/v1/data/practice/plays/{session_id}"
+		headers = {
+			"Authorization": f"Bearer {self.access_token}"
+		}
 
-		for session in self.sessions_list:
-			pitcher_list = ", ".join(pitcher for pitcher in self.session_data[session_number - 1]["pitchers"])
+		response = requests.get(url, headers=headers)
 
-			print(f"[{session_number:02d}] {session["gameDateLocalPretty"]} ({pitcher_list})")
-			session_number += 1
+		response_data = response.json()
+
+		print(response_data)
+
+	def set_session_search_range(self) -> None:
+		"""
+		Set month and year for session search.
+		"""
+		month = int(input("\033[0;36mEnter a number between 1 (January) and 12 (December): \033[1;37m").strip())
+		
+		while month < 0 or month > 12:
+			print("\033[1;31mInvalid input. Please try again.\n\033[0m")
+
+			month = int(input("\033[0;36mEnter a number between 1 (January) and 12 (December): \033[1;37m").strip())
+
+		year = int(input("\033[0;36mEnter a year number (e.g. 2026): \033[1;37m").strip())
+
+		print("\033[0m")
+
+		self.get_practice_sessions_list(month, year)
+	
+	def run_session_menu(self) -> None:
+		"""
+		Printed menu for viewing sessions.
+		"""
+		# Initial run only
+		self.get_practice_sessions_list()
+
+		run_menu = True
+
+		while run_menu:
+			additional_option_number = len(self.session_data) + 1
+
+			print("\033[1;33mADDITIONAL OPTIONS\033[0m")
+			print(f"[{additional_option_number}] Get sessions for different a month and/or year.\n")
+
+			response = int(input(f"\033[0;36mEnter a number between 1 and {additional_option_number}: \033[1;37m").strip())
+			error_message = "\033[1;31mInvalid input. Please try again.\n\033[0m"
+
+			while response < 0 or response > additional_option_number:
+				print(error_message)
+
+				response = int(input(f"\033[0;36mEnter a number between 1 and {additional_option_number}: \033[1;37m").strip())
+
+			if response == additional_option_number:
+				self.set_session_search_range()
+
+			# go into session, show pitchers and their names and download session pitch data, options to enter pitcher or go back to sessions list
+			else:
+				self.get_session_pitch_data(self.session_data[response - 1]["session_id"])
+
+		# go into pitcher, show list of pitches w/ type, velo, ivb, hb, rpm - options to download individual pitch videos, all pitch edge, all pitch videos, or go back to pitcher list
 
 	def run(self) -> None:
 		"""
@@ -256,7 +343,7 @@ Check your credentials and try again.\n\033[0m""")
 			self.welcome_user,
 			self.request_credentials,
 			self.get_access_token,
-			self.get_practice_sessions_list
+			self.run_session_menu
 		]
 
 		for function in functions:
