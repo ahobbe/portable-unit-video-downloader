@@ -1,79 +1,167 @@
-import requests # noqa: I001
+from typing import Literal # noqa: I001
+import requests
 from datetime import datetime, timedelta, UTC
 import calendar
 from collections import defaultdict
 
+def format_text(
+	text: str,
+	format: Literal[
+		"program_header",
+		"program_text",
+		"program_alt_text",
+		"user_input",
+		"success_message",
+		"error_message",
+		"default",
+	] = "default",
+	clear_formatting_after: bool = True
+) -> str:
+	"""
+	Formats text using specific color and boldness settings.
+
+	For consistency across print statements. Clears formatting after
+	text (except for user inputs).
+	"""
+	formatted_text = ""
+
+	match format:
+		case "program_header": # Yellow bold
+			formatted_text = f"\033[1;33m{text}"
+		
+		case "program_text": # Yellow normal
+			formatted_text = f"\033[0;33m{text}"
+
+		case "program_alt_text": # Light blue normal
+			formatted_text = f"\033[0;36m{text}"
+		
+		case "user_input": # White bold
+			formatted_text = f"\033[1;37m{text}"
+
+		case "success_message": # Green bold
+			formatted_text = f"\033[1;32m{text}"
+		
+		case "error_message": # Red bold
+			formatted_text = f"\033[1;31m{text}"
+
+		case _: # Default / reset (white normal)
+			formatted_text = f"\033[0m{text}"
+
+	if clear_formatting_after:
+		formatted_text += "\033[0m"
+
+	return formatted_text
+
+def print_option(
+	number: int,
+	text: str
+) -> None:
+	"""
+	Prints a numbered option using specific formatting.
+	"""
+	print(
+		format_text("[") +
+		format_text(f"{number:02d}", "user_input") +
+		format_text("]"),
+		text
+	)
+
 class Video_Downloader:
+	"""
+	Text UI for downloading videos from a TrackMan B1 portable unit
+	using the Trackman Data API credentials.
+	"""
+	# Setup
 	def __init__(
 		self,
 		# Default credentials
-		identifier: str = "REPLACE ME",
-		client_secret: str = "REPLACE ME"
+		identifier: str = "REPLACE ME", # If substituting your credentials in, make
+		client_secret: str = "REPLACE ME" # sure to put them within the "" marks
 	) -> None:
+		# Basics
 		self.identifier = identifier
 		self.client_secret = client_secret
 
-		self.access_token = ""
-		self.sessions_list = []
-		self.session_month = ""
-		self.session_data = []
+		self.month = "current"
+		self.year = "current"
 
 		self.keep_going = True
 
-	def welcome_user(self) -> None:
+	def print_header(self) -> None:
 		"""
-		Prints program header (and instructions if necessary).
+		Prints program name.
 		"""
-		# Program header
-		print("""\033[0;37m=====================================================================
+		print(format_text("=====================================================================", "user_input"))
+		print()
+		print(format_text("TrackMan Baseball B1 Portal Unit Downloader".upper(), "program_header"))
+		print()
+		print(format_text("=====================================================================", "user_input"))
+		print()
 
-\033[1;36mTRACKMAN BASEBALL B1 PORTABLE UNIT VIDEO DOWNLOADER
+	def print_instructions(self) -> None:
+		"""
+		Prints explanation on how credentials work in this program.
 
-\033[37m=====================================================================\033[0m""")
-
-		# Optional instructions (only if default credentials unmodified)
-		if (self.identifier == "REPLACE ME") & (self.client_secret == "REPLACE ME"):
-			print("""\n\033[33mPlease provide your Trackman Data API credentials. Credentials can be
-generated at: \033[34mhttps://teamportal.trackmanbaseball.com/dataIntegration.
-
-\033[33mIf you do not wish to manually input your credentials every time you
-run this script, replace the "REPLACE ME" text inside the identifier
-and client_secret variables at the top of this file (lines 9 and 10)
-with your actual credentials.\n\033[0m""")
+		Only does so if user has not modified the program's default
+		credentials.
+		"""
+		if (self.identifier == "REPLACE ME") and (self.client_secret == "REPLACE ME"):
+			print(format_text("Please provide your Trackman Data API credentials. Credentials can be", "program_text"))
+			print(
+				format_text("generated at:", "program_text"),
+				format_text("https://teamportal.trackmanbaseball.com/dataIntegration", "program_alt_text")
+			)
+			print()
+			print(format_text("If you do not wish to manually input your credentials each time the", "program_text"))
+			print(
+				format_text("program runs, change the \"", "program_text") +
+				format_text("REPLACE ME", "user_input") +
+				format_text("\" text inside the", "program_text"),
+				format_text("identifier", "program_alt_text"),
+				format_text("and", "program_text")
+			)
+			print(
+				format_text("client_secret", "program_alt_text"),
+				format_text("variables to your actual credentials. These can be", "program_text")
+			)
+			print(format_text("modified on lines 78 and 79 of this file.", "program_text"))
+			print()
 
 	def request_credentials(self) -> None:
 		"""
-		Asks for identifier and client secret, keeps asking if the answer is
-		left blank ("") or as the default ("REPLACE ME")
+		Continuously asks for credentials until they are no longer set to
+		the default ("REPLACE ME") or left blank ("").
 		"""
 		invalid_inputs = ["REPLACE ME", ""]
-		error_message = "\033[1;31mInvalid input. Please try again.\033[0m"
-
+		error_message = format_text("Invalid input. Please try again.\n", "error_message")
+		
 		while self.identifier in invalid_inputs:
-			self.identifier = input("\033[0;36mIdentifier: \033[1;37m").strip()
-
+			self.identifier = input(
+				format_text("Identifier:", "program_text") +
+				format_text(" ", "user_input", clear_formatting_after=False)
+			)
+				
 			if self.identifier in invalid_inputs:
 				print(error_message)
 
+		print(format_text(""))
+
 		while self.client_secret in invalid_inputs:
-			self.client_secret = input("\033[0;36mClient secret: \033[1;37m").strip()
+			self.client_secret = input(
+				format_text("Client secret:", "program_text") +
+				format_text(" ", "user_input", clear_formatting_after=False)
+			)
 
 			if self.client_secret in invalid_inputs:
 				print(error_message)
 
-		print("\033[0m")
-
-	def clear_credentials(self) -> None:
-		"""
-		Removes credentials.
-		"""
-		self.identifier = ""
-		self.client_secret = ""
+		print(format_text(""))
 
 	def get_access_token(self) -> None:
 		"""
-		Request OAuth token from https://login.trackman.com/connect/token.
+		Requests OAuth authentication token using previously provided credentials.
 		"""
+		# Request
 		url = "https://login.trackman.com/connect/token"
 		headers = {
 			"Content-Type": "application/x-www-form-urlencoded"
@@ -86,14 +174,26 @@ with your actual credentials.\n\033[0m""")
 
 		response = requests.post(url, headers=headers, data=data)
 
-		while response.status_code != 200:
-			print(f"""\033[1;31mFailed to authenticate using \033[1;37m{self.identifier}\033[1;31m and \033[1;37m{self.client_secret}\033[1;31m.
-Check your credentials and try again.\n\033[0m""")
+		# Failed request
+		failures = 1
+		
+		while (response.status_code != 200) and failures < 5:
+			print(
+				format_text("Failed to authenticate using", "error_message"),
+				format_text("identifier", "program_alt_text"),
+				format_text(self.identifier, "user_input"),
+				format_text("and", "error_message"),
+				format_text("client secret", "program_alt_text"),
+				format_text(self.client_secret, "user_input") +
+				format_text(".", "error_message")
+			)
+			print()
 
-			# Reset credentials
-			self.clear_credentials()
-			self.request_credentials()
+			# Get new credentials
+			self.identifier = self.client_secret = "" # Reset
+			self.request_credentials() # Ask again
 
+			# Try request again
 			data = {
 				"client_id": self.identifier,
 				"client_secret": self.client_secret,
@@ -103,51 +203,82 @@ Check your credentials and try again.\n\033[0m""")
 			# Try again
 			response = requests.post(url, data=data)
 
+			# Success
+			if response.status_code == 200:
+				break
+
+			# More failure
+			failures += 1
+
+			# Limit fail attempts to 5
+			if failures == 5:
+				print(
+					format_text("Failed to authenticate five times in a row. Quitting program", "error_message"),
+					format_text(":(", "program_alt_text") +
+					format_text(".", "error_message")
+				)
+
+				self.keep_going = False
+				return
+
+		# Successful request
 		response_data = response.json()
 		self.access_token = response_data["access_token"]
 
-		print("\033[1;32mAuthentication was successful.\n\033[0m")
+		print(format_text("Authentication was successful.", "success_message"))
+		print()
 
-	def get_practice_sessions(self, month: int | str = "current", year: int | str = "current") -> None | list:
+	# Session list
+	def get_sessions(
+		self,
+	) -> None:
 		"""
-		Get list of all sessions in a month (defaults to present month and year).
+		Gets all sessions in a specific month/year combo.
 		"""
 		# Current month and year
-		now = datetime.now()
+		current_date = datetime.now()
 
-		if month == "current":
-			month = now.month
+		if self.month == "current":
+			self.month = current_date.month
 
-		if year == "current":
-			year = now.year
+		if self.year == "current":
+			self.year = current_date.year
 
-		# Converted to date (12th of month)
-		chosen_month = self.session_month = datetime.strptime(f"{year}-{month}-12", "%Y-%m-%d")
-		previous_month = chosen_month - timedelta(15)
-		next_month = chosen_month + timedelta(24)
+		# Converted to specific date
+		selected_date = self.month_date = datetime.strptime(f"{self.year}-{self.month}-12", "%Y-%m-%d") # 12th of month
 
-		previous_month_day = calendar.monthrange(year, month)[1] - 1 # 2nd to last day
+		# For constructing date ranges
+		# Done this way to prevent December/January year switch issues
+		month_before = selected_date - timedelta(15)
+		month_after = selected_date + timedelta(24)
+		day_before = calendar.monthrange(self.year, self.month)[1] - 1 # 2nd to last day of month_before
 
-		month_full = calendar.month_name[month]
+		print(
+			format_text("Retrieving practice sessions for", "program_text"),
+			format_text(f"{calendar.month_name[self.month]} {self.year}", "user_input") +
+			format_text("...", "program_text")
+		)
+		print(format_text(""))
 
-		print(f"\033[33mRetrieving practice sessions for \033[1;37m{month_full} {year}\033[0;33m...\n\033[0m")
-
-		# Broken in 2 since requests are limited to 30 days at a time.
-		# Includes some of previous and next months to avoid weird time
-		# zone cutoff issues since it's in UTC.
+		# Date ranges
+		# Broken in two since requests are limited to 30 days at a time
+		# Includes some of month before and after to prevent weird time
+		# zone cutoff issues (since in UTC)
 		date_ranges = [
 			[
-				datetime(previous_month.year, previous_month.month, previous_month_day, 0, 0, 0, tzinfo=UTC), # 2nd to last day of previous month
-				datetime(year, month, 15, 23, 59, 59, tzinfo=UTC) # Till end of 15th of chosen month
+				datetime(month_before.year, month_before.month, day_before, 0, 0, 0, tzinfo=UTC), # From 2nd to last day of previous month
+				datetime(self.year, self.month, 15, 23, 59, 59, tzinfo=UTC) # Till end of 15th of selected month
 			],
 			[
-				datetime(year, month, 16, 0, 0, 0, tzinfo=UTC), # 16th of chosen month
-				datetime(next_month.year, next_month.month, 2, 0, 0, 0, tzinfo=UTC) # 2nd of next month
+				datetime(self.year, self.month, 16, 0, 0, 0, tzinfo=UTC), # From 16th of selected month
+				datetime(month_after.year, month_after.month, 2, 0, 0, 0, tzinfo=UTC) # Till 2nd of next month
 			]
 		]
 
-		sessions_list_temporary = []
+		# Create new empty list or clear existing one
+		self.session_list = []
 
+		# Requests
 		url = "https://dataapi.trackmanbaseball.com/api/v1/discovery/practice/sessions"
 		headers = {
 			"Authorization": f"Bearer {self.access_token}",
@@ -157,124 +288,56 @@ Check your credentials and try again.\n\033[0m""")
 
 		for date_range in date_ranges:
 			data = {
-				"sessionType": "Pitching",
+				"sessionType": "Pitching", # This tool does not cover hitting because my organization doesn't pay for it :|
 				"utcDateFrom": date_range[0].strftime("%Y-%m-%dT%H:%M:%SZ"),
 				"utcDateTo": date_range[1].strftime("%Y-%m-%dT%H:%M:%SZ")
 			}
 
 			response = requests.post(url, headers=headers, json=data)
 
+			# Don't try to do second half if first half fails
 			if response.status_code != 200:
-				print(f"\033[1;31mSomething went wrong ({response.status_code}). Restart the program to try again.\n\033[0m")
+				print(
+					format_text(f"Something went wrong ({response.status_code}). Quitting program", "error_message"),
+					format_text(":(", "program_alt_text") +
+					format_text(".", "error_message")
+				)
 
 				self.keep_going = False
-				return
+				break
 
-			sessions_list_temporary.extend(response.json())
+			self.session_list.extend(response.json())
 
-		return sessions_list_temporary
-
-	def filter_sessions(self, unfiltered_sessions: list) -> None:
+	def filter_sessions(self) -> None:
 		"""
-		Removes sessions not locally within selected month.
+		Removes sessions outside of the selected month (according to
+		local time).
 		"""
-		# Clear existing sessions list (just in case needed)
-		self.sessions_list = []
+		filtered_session_list = []
 
-		# Add sessions
-		for practice_session in unfiltered_sessions:
-			# Conversion
-			datetime_object = datetime.strptime(practice_session["gameDateLocal"], "%m/%d/%Y %H:%M:%S")
+		for session in self.session_list:
+			# Convert date string to datetime object
+			datetime_object = datetime.strptime(session["gameDateLocal"], "%m/%d/%Y %H:%M:%S")
 			
-			# Manipulation
+			# Make nicer string version
 			pretty_time = datetime_object.strftime("%I:%M:%S %p").lstrip("0")
 			
-			# Saving
-			practice_session["gameDateLocalObject"] = datetime_object
-			practice_session["gameDateLocalPretty"] = f"{datetime_object.month}/{datetime_object.day}/{datetime_object.year} {pretty_time}"
+			# Save both new versions
+			session["gameDateLocalObject"] = datetime_object
+			session["gameDateLocalPretty"] = f"{datetime_object.month}/{datetime_object.day}/{datetime_object.year} {pretty_time}"
 			
-			# Remove edge UTC dates (based on local time)
-			if datetime_object.month == self.session_month.month and datetime_object.year == self.session_month.year:
-				self.sessions_list.append(practice_session)
+			# Only keep session if local month and year match selected
+			if datetime_object.month == self.month_date.month and datetime_object.year == self.month_date.year:
+				filtered_session_list.append(session)
 
-	def get_session_play_data(self) -> None:
+		# Replace sessions list
+		self.session_list = filtered_session_list
+
+	def get_session_play_data(self, session_id: str) -> dict:
 		"""
-		Gets basic data for each session (pitcher names, pitch counts).
+		Gets basic play data for a session (pitcher names, pitch counts).
 		"""
-		headers = {
-			"Authorization": f"Bearer {self.access_token}"
-		}
-
-		# Clear existing session data (just in case needed)
-		self.session_data = []
-
-		for session in self.sessions_list:
-			url = f"https://dataapi.trackmanbaseball.com/api/v1/data/practice/plays/{session["sessionId"]}"
-
-			response = requests.get(url, headers=headers)
-
-			response_data = response.json()
-
-			data_by_pitcher = defaultdict(list)
-
-			for pitch in response_data:
-				# Name cleanup
-				name = pitch["pitcher"]["pitcher"].split(", ", 1)
-				last_name = pitch["pitcher"]["last_name"] = name[0]
-				display_name = pitch["pitcher"]["display_name"] = f"{name[1]} {last_name}" # First Last instead of Last, First
-				
-				data_by_pitcher[display_name].append(pitch)
-
-			summary = []
-
-			for display_name, pitches in data_by_pitcher.items():
-				last_name = pitches[0]["pitcher"]["last_name"]
-				summary.append(f"{last_name} ({len(pitches)})")
-
-			current_session_data = {
-				"session_id": session["sessionId"],
-				"summary": summary,
-				"data": data_by_pitcher
-			}
-
-			self.session_data.append(current_session_data)
-
-	def print_sessions_list(self) -> None:
-		"""
-		Print a list of all sessions and the pitchers that threw in them.
-		"""
-		session_number = 1
-
-		print("\033[1;33mSESSIONS\033[0m")
-
-		if len(self.sessions_list) <= 1:
-			print("No sessions found.")
-
-		for session in self.sessions_list:
-			pitcher_list = ", ".join(pitcher for pitcher in self.session_data[session_number - 1]["summary"])
-
-			print(f"[{session_number:02d}] {session["gameDateLocalPretty"]} ({pitcher_list})")
-			session_number += 1
-
-		print("\033[0m")
-
-	def get_practice_sessions_list(self, month: int | str = "current", year: int | str = "current") -> None:
-		"""
-		Runs all functions needed to generate practice session list.
-		"""
-		sessions_list_temporary = self.get_practice_sessions(month, year)
-
-		if not self.keep_going:
-			return
-
-		self.filter_sessions(sessions_list_temporary)
-		self.get_session_play_data()
-		self.print_sessions_list()
-
-	def get_session_pitch_data(self, session_id) -> None:
-		"""
-		Gets ball flight data for pitches in a session.
-		"""
+		# Request
 		url = f"https://dataapi.trackmanbaseball.com/api/v1/data/practice/plays/{session_id}"
 		headers = {
 			"Authorization": f"Bearer {self.access_token}"
@@ -282,75 +345,298 @@ Check your credentials and try again.\n\033[0m""")
 
 		response = requests.get(url, headers=headers)
 
-		response_data = response.json()
+		# Success
+		if response.status_code == 200:
+			response_data = response.json()
+			
+			data_by_pitcher = defaultdict(dict)
 
-		print(response_data)
+			for pitch in response_data:
+				# Name cleanup
+				name = pitch["pitcher"]["pitcher"].split(", ", 1)
+				last_name = pitch["pitcher"]["last_name"] = name[0]
+				display_name = pitch["pitcher"]["display_name"] = f"{name[1]} {last_name}" # First Last instead of Last, First
 
-	def set_session_search_range(self) -> None:
+				# Individual play/pitch ID
+				play_id = pitch["playID"]
+
+				# Add data to sorted data list
+				data_by_pitcher[display_name][play_id] = {
+					"play_data": pitch
+				}
+			
+			session_summary = []
+
+			for display_name, pitches in data_by_pitcher.items():
+				first_pitch = next(iter(pitches.values()))
+				last_name = first_pitch["play_data"]["pitcher"]["last_name"]
+				session_summary.append(
+					format_text(last_name, "program_alt_text") +
+					f" ({len(pitches)})"
+				)
+
+			session_data = {
+				"session_id": session_id,
+				"session_summary": session_summary,
+				"data": data_by_pitcher
+			}
+
+			return session_data
+
+	def prepare_session_list(self) -> None:
 		"""
-		Set month and year for session search.
+		Prepares session list data for print.
 		"""
-		month = int(input("\033[0;36mEnter a number between 1 (January) and 12 (December): \033[1;37m").strip())
-		
-		while month < 0 or month > 12:
-			print("\033[1;31mInvalid input. Please try again.\n\033[0m")
+		# Create new empty list or clear existing one
+		self.session_data = []
 
-			month = int(input("\033[0;36mEnter a number between 1 (January) and 12 (December): \033[1;37m").strip())
+		# Get sessions
+		self.get_sessions()
 
-		year = int(input("\033[0;36mEnter a year number (e.g. 2026): \033[1;37m").strip())
+		# Handle failure
+		if not self.keep_going:
+			return
 
-		print("\033[0m")
+		# Success getting sessions
+		if len(self.session_list) >= 1:
+			# Clean up sessions list
+			self.filter_sessions()
 
-		self.get_practice_sessions_list(month, year)
-	
-	def run_session_menu(self) -> None:
+			# Get play data
+			for session in self.session_list:
+				self.session_data.append(self.get_session_play_data(session["sessionId"]))
+
+	def print_session_list(self) -> None:
 		"""
-		Printed menu for viewing sessions.
+		Prints a list containing all of the month's sessions, plus the
+		pitchers that threw in each one.
 		"""
-		# Initial run only
-		self.get_practice_sessions_list()
+		print(format_text("Sessions".upper(), "program_header"))
 
-		run_menu = True
+		# No sessions found
+		if len(self.session_list) <= 1:
+			print(format_text("No sessions found.", "error_message"))
 
-		while run_menu:
-			additional_option_number = len(self.session_data) + 1
+		# Sessions found
+		session_number = 1
 
-			print("\033[1;33mADDITIONAL OPTIONS\033[0m")
-			print(f"[{additional_option_number}] Get sessions for different a month and/or year.\n")
+		for session in self.session_list:
+			pitcher_list = ", ".join(pitcher for pitcher in self.session_data[session_number - 1]["session_summary"])
 
-			response = int(input(f"\033[0;36mEnter a number between 1 and {additional_option_number}: \033[1;37m").strip())
-			error_message = "\033[1;31mInvalid input. Please try again.\n\033[0m"
+			print_option(
+				session_number,
+				"".join([
+					format_text(f"{session["gameDateLocalPretty"]} (", "program_text"),
+					pitcher_list,
+					format_text(")", "program_text")
+				])
+			)
 
-			while response < 0 or response > additional_option_number:
+			session_number += 1
+
+		print(format_text(""))
+
+	# Pitcher list
+	def get_session_ball_data(self):
+		pass
+
+	def print_pitcher_list(self):
+		pitcher_number = 1
+
+		for display_name, pitches in self.session_data[self.session_number]["data"].items():
+			print_option(
+				pitcher_number,
+				"".join([
+					format_text(display_name, "program_alt_text") +
+					format_text(f" ({len(pitches)})")
+				])
+			)
+
+			pitcher_number += 1
+
+		print()
+
+	# Pitch list
+	def print_pitch_list(self):
+		pass
+
+	def download_video(self):
+		pass
+
+	# Navigation
+	def get_valid_number_input(self, max_number: int | None, input_text: str = "default") -> None:
+		"""
+		Gets an integer between 1 and the provided number.
+		"""
+		invalid_response = True
+		error_message = format_text("Invalid input. Please try again.\n", "error_message")
+
+		if input_text == "default":
+			input_text = "".join([
+				format_text("Enter a number between ", "program_text"),
+				format_text("1", "user_input"),
+				format_text(" and ", "program_text"),
+				format_text(max_number, "user_input"),
+				format_text(": ", "program_text"),
+				format_text("", "user_input", clear_formatting_after=False)
+			])
+
+		while invalid_response:
+			response = input(input_text)
+
+			# Make sure input is a number
+			try:
+				response = int(response)
+
+			except: # noqa: E722
 				print(error_message)
+				continue
 
-				response = int(input(f"\033[0;36mEnter a number between 1 and {additional_option_number}: \033[1;37m").strip())
+			# Success
+			if max_number is not None: # noqa: SIM102
+				# Make sure the number is in range
+				if response < 0 or response > max_number:
+					print(error_message)
+					continue
 
-			if response == additional_option_number:
-				self.set_session_search_range()
+			print(format_text(""))
+			return response
+	
+	def set_session_search_range(self):
+		"""
+		Sets month and year for session search.
+		"""
+		# Get month
+		self.month = self.get_valid_number_input(
+			max_number=12,
+			input_text="".join([
+				format_text("Enter a number for the month (between ", "program_text"),
+				format_text("1", "user_input"),
+				format_text(" (January) and ", "program_text"),
+				format_text("12", "user_input"),
+				format_text(" (December)): ", "program_text"),
+				format_text("", "user_input", clear_formatting_after=False)
+			])
+		)
 
-			# go into session, show pitchers and their names and download session pitch data, options to enter pitcher or go back to sessions list
-			else:
-				self.get_session_pitch_data(self.session_data[response - 1]["session_id"])
+		# Get year
+		self.year = self.get_valid_number_input(
+			max_number=None,
+			input_text="".join([
+				format_text("Enter a number for the year (e.g. ", "program_text"),
+				format_text("2026", "user_input"),
+				format_text("): ", "program_text"),
+				format_text("", "user_input", clear_formatting_after=False)
+			])
+		)
 
-		# go into pitcher, show list of pitches w/ type, velo, ivb, hb, rpm - options to download individual pitch videos, all pitch edge, all pitch videos, or go back to pitcher list
+	def print_session_menu(self) -> None:
+		"""
+		Prints and runs interactive menu for navigating sessions.
+		"""
+		# Print
+		additional_option_number = len(self.session_data) + 1
 
+		print(format_text("Additional Options".upper(), "program_header"))
+
+		# Change session date
+		print_option(
+			additional_option_number,
+			format_text("Get sessions for a different month and/or year.", "program_text")
+		)
+
+		# Quit program
+		print_option(
+			additional_option_number + 1,
+			format_text("Quit program.", "error_message")
+		)
+
+		print()
+		
+		# Input
+		response = self.get_valid_number_input(additional_option_number + 1)
+
+		if response == additional_option_number:
+			self.set_session_search_range()
+			self.prepare_session_list()
+			return
+
+		elif response == additional_option_number + 1:
+			print(format_text("Quitting...", "program_text"))
+			print()
+
+			self.keep_going = False
+
+		# Specific session number
+		self.use_player_list_menu = True
+		self.session_number = response - 1
+
+	def print_pitcher_menu(self) -> None:
+		# Print
+		additional_option_number = len(self.session_data[self.session_number]["session_summary"]) + 1
+
+		print(format_text("Additional Options".upper(), "program_header"))
+
+		# Download all
+		print_option(
+			additional_option_number,
+			format_text("Download all videos.", "program_text")
+		)
+
+		# Go back
+		print_option(
+			additional_option_number + 1,
+			format_text("Go back to list of sessions.", "program_text")
+		)
+
+		print()
+
+		# Input
+		response = self.get_valid_number_input(additional_option_number + 1)
+
+		if response == additional_option_number:
+			return
+
+		elif response == additional_option_number + 1:
+			self.use_player_list_menu = False
+
+	def print_pitch_menu(self):
+		pass
+
+	# Everything
 	def run(self) -> None:
 		"""
-		Run functions in order to make script actually do things.
+		Runs the entire video downloader text menu.
 		"""
-		functions = [
-			self.welcome_user,
-			self.request_credentials,
-			self.get_access_token,
-			self.run_session_menu
-		]
+		while self.keep_going:
+			# Setup - runs once at start
+			self.print_header()
+			self.print_instructions()
+			self.request_credentials()
+			self.get_access_token()
 
-		for function in functions:
-			function()
-
+			# First quit/failure point (cannot connect)
 			if not self.keep_going:
 				break
+
+			self.prepare_session_list()
+
+			# Menu loop
+			self.use_session_list_menu = True
+			self.use_player_list_menu = False
+			self.use_pitch_list_menu = False
+
+			while self.use_session_list_menu and self.keep_going:
+				self.print_session_list()
+				self.print_session_menu()
+
+				while self.use_player_list_menu and self.keep_going:
+					self.print_pitcher_list()
+					self.print_pitcher_menu()
+
+				# 	while self.use_pitch_list_menu and self.keep_going:
+				# 		self.print_pitch_list()
+				# 		self.print_pitch_menu()
 
 vid_dl = Video_Downloader()
 vid_dl.run()
