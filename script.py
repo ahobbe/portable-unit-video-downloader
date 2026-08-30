@@ -229,9 +229,7 @@ class Video_Downloader:
 		print()
 
 	# Session list
-	def get_sessions(
-		self,
-	) -> None:
+	def get_sessions(self) -> None:
 		"""
 		Gets all sessions in a specific month/year combo.
 		"""
@@ -367,7 +365,9 @@ class Video_Downloader:
 			
 			session_summary = []
 
-			for display_name, pitches in data_by_pitcher.items():
+			# Create summary list containing last names and pitch counts
+			# Would this make more sense as a dict? Probably
+			for pitches in data_by_pitcher.values():
 				first_pitch = next(iter(pitches.values()))
 				last_name = first_pitch["play_data"]["pitcher"]["last_name"]
 				session_summary.append(
@@ -378,6 +378,7 @@ class Video_Downloader:
 			session_data = {
 				"session_id": session_id,
 				"session_summary": session_summary,
+				"has_ball_data": False,
 				"data": data_by_pitcher
 			}
 
@@ -437,8 +438,36 @@ class Video_Downloader:
 		print(format_text(""))
 
 	# Pitcher list
-	def get_session_ball_data(self):
-		pass
+	def get_session_ball_data(self, session_id: str) -> None:
+		"""
+		Gets detailed, individual pitch data for a session.
+		"""
+		# Request
+		url = f"https://dataapi.trackmanbaseball.com/api/v1/data/practice/balls/{session_id}"
+		headers = {
+			"Authorization": f"Bearer {self.access_token}"
+		}
+
+		response = requests.get(url, headers=headers)
+
+		# Success
+		if response.status_code == 200:
+			response_data = response.json()
+
+			# Restructured data
+			organized_pitches = {}
+
+			for pitch in response_data:
+				play_id = pitch["playId"]
+				organized_pitches[play_id] = pitch["pitch"]
+
+			# Added to existing data
+			for pitches in self.session_data[self.session_number]["data"].values():
+				for play_id, data in pitches.items():
+					data["ball_data"] = organized_pitches.get(play_id)
+
+			# Update status (prevent repulling)
+			self.session_data[self.session_number]["has_ball_data"] = True
 
 	def print_pitcher_list(self):
 		pitcher_number = 1
@@ -456,9 +485,63 @@ class Video_Downloader:
 
 		print()
 
+	def get_videos(self, session_id: str) -> None:
+		"""
+		Get available videos for a session.
+		"""
+		# Request
+		url = f"https://dataapi.trackmanbaseball.com/api/v1/media/practice/videotokens/{session_id}"
+		headers = {
+			"Authorization": f"Bearer {self.access_token}"
+		}
+
+		response = requests.get(url, headers=headers)
+
+		# Success
+		if response.status_code == 200:
+			response_data = response.json()
+
+			print(response_data)
+
 	# Pitch list
-	def print_pitch_list(self):
-		pass
+	def print_pitch_list(self) -> None:
+		"""
+		Prints list of pitches thrown by an individual pitcher.
+		"""
+		self.pitcher_name = list(self.session_data[self.session_number]["data"].keys())[self.pitcher_number]
+		pitcher_data = self.session_data[self.session_number]["data"][self.pitcher_name]
+
+		pitch_number = 1
+
+		for pitch in pitcher_data.values():
+			# Values
+			pitch_type = pitch["play_data"].get("pitchTag", {}).get("taggedPitchType") or "Unknown"
+			velo = pitch["ball_data"].get("release", {}).get("relSpeed")
+			ivb = pitch["ball_data"].get("trajectory", {}).get("inducedVertBreak")
+			hb = pitch["ball_data"].get("trajectory", {}).get("horzBreak")
+			spin = pitch["ball_data"].get("release", {}).get("spinRate")
+
+			# Formatted values
+			velo = f"{velo:.1f}" if velo is not None else "???"
+			ivb = f"{ivb:.1f}" if ivb is not None else "???"
+			hb = f"{hb:.1f}" if hb is not None else "???"
+			spin = f"{spin:.0f}" if spin is not None else "???"
+
+			# Output
+			print_option(
+				pitch_number,
+				"".join([
+					format_text(pitch_type, "program_alt_text"), # Pitch type
+					format_text(f" {velo} MPH / ", "program_text"), # Velocity
+					format_text(f"{ivb}\" IVB / ", "program_text"), # Induced vertical break
+					format_text(f"{hb}\" HB / ", "program_text"), # Horizontal break
+					format_text(f"{spin} RPM", "program_text"), # Spin rate
+				])
+			)
+
+			pitch_number += 1
+
+		print()
 
 	def download_video(self):
 		pass
@@ -502,7 +585,7 @@ class Video_Downloader:
 			print(format_text(""))
 			return response
 	
-	def set_session_search_range(self):
+	def set_session_search_range(self) -> None:
 		"""
 		Sets month and year for session search.
 		"""
@@ -566,12 +649,19 @@ class Video_Downloader:
 			print()
 
 			self.keep_going = False
+			return
 
-		# Specific session number
-		self.use_player_list_menu = True
+		# Enter specific session
+		self.use_pitcher_list_menu = True
 		self.session_number = response - 1
 
+		if not self.session_data[self.session_number]["has_ball_data"]:
+			self.get_session_ball_data(self.session_data[self.session_number]["session_id"])
+
 	def print_pitcher_menu(self) -> None:
+		"""
+		Prints and runs interactive menu for navigating pitchers.
+		"""
 		# Print
 		additional_option_number = len(self.session_data[self.session_number]["session_summary"]) + 1
 
@@ -598,10 +688,48 @@ class Video_Downloader:
 			return
 
 		elif response == additional_option_number + 1:
-			self.use_player_list_menu = False
+			self.use_pitcher_list_menu = False
+			return
+
+		# Enter specific pitcher
+		self.use_pitch_list_menu = True
+		self.pitcher_number = response - 1
 
 	def print_pitch_menu(self):
-		pass
+		"""
+		Prints and runs interactive menu for navigating pitches.
+		"""
+		# Print
+		additional_option_number = len(self.session_data[self.session_number]["data"][self.pitcher_name])
+
+		print(format_text("Additional Options".upper(), "program_header"))
+
+		# Download all
+		print_option(
+			additional_option_number,
+			format_text("Download all videos.", "program_text")
+		)
+
+		# Go back
+		print_option(
+			additional_option_number + 1,
+			format_text("Go back to list of pitchers.", "program_text")
+		)
+
+		print()
+
+		# TEMP
+		self.get_videos(self.session_data[self.session_number]["session_id"])
+
+		# Input
+		response = self.get_valid_number_input(additional_option_number + 1)
+
+		if response == additional_option_number:
+			return
+
+		elif response == additional_option_number + 1:
+			self.use_pitch_list_menu = False
+			return
 
 	# Everything
 	def run(self) -> None:
@@ -623,20 +751,20 @@ class Video_Downloader:
 
 			# Menu loop
 			self.use_session_list_menu = True
-			self.use_player_list_menu = False
+			self.use_pitcher_list_menu = False
 			self.use_pitch_list_menu = False
 
 			while self.use_session_list_menu and self.keep_going:
 				self.print_session_list()
 				self.print_session_menu()
 
-				while self.use_player_list_menu and self.keep_going:
+				while self.use_pitcher_list_menu and self.keep_going:
 					self.print_pitcher_list()
 					self.print_pitcher_menu()
 
-				# 	while self.use_pitch_list_menu and self.keep_going:
-				# 		self.print_pitch_list()
-				# 		self.print_pitch_menu()
+					while self.use_pitch_list_menu and self.keep_going:
+						self.print_pitch_list()
+						self.print_pitch_menu()
 
 vid_dl = Video_Downloader()
 vid_dl.run()
