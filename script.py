@@ -1,8 +1,17 @@
+# Code structure
 from typing import Literal # noqa: I001
-import requests
+from collections import defaultdict
+
+# Date stuff
 from datetime import datetime, timedelta, UTC
 import calendar
-from collections import defaultdict
+
+# Getting things downloaded
+import requests
+from pathlib import Path
+
+# idk
+import re
 
 def format_text(
 	text: str,
@@ -73,7 +82,7 @@ def print_option(
 		text
 	)
 
-class Video_Downloader:
+class VideoDownloader:
 	"""
 	Text UI for downloading videos from a TrackMan B1 portable unit
 	using the Trackman Data API credentials.
@@ -131,7 +140,7 @@ class Video_Downloader:
 				format_text("client_secret", "program_alt_text"),
 				format_text("variables to your actual credentials. These can be", "program_text")
 			)
-			print(format_text("modified on lines 78 and 79 of this file.", "program_text"))
+			print(format_text("modified on lines 94 and 95 of this file.", "program_text"))
 			print()
 
 	def request_credentials(self) -> None:
@@ -250,13 +259,13 @@ class Video_Downloader:
 			self.year = current_date.year
 
 		# Converted to specific date
-		selected_date = self.month_date = datetime.strptime(f"{self.year}-{self.month}-12", "%Y-%m-%d") # 12th of month
+		selected_date = datetime.strptime(f"{self.year}-{self.month}-12", "%Y-%m-%d") # 12th of month
 
 		# For constructing date ranges
 		# Done this way to prevent December/January year switch issues
 		month_before = selected_date - timedelta(15)
 		month_after = selected_date + timedelta(24)
-		day_before = calendar.monthrange(self.year, self.month)[1] - 1 # 2nd to last day of month_before
+		day_before = calendar.monthrange(month_before.year, month_before.month)[1] - 1 # 2nd to last day of month_before
 
 		print(
 			format_text("Retrieving practice sessions for", "program_text"),
@@ -332,16 +341,18 @@ class Video_Downloader:
 			session["gameDateLocalPretty"] = f"{datetime_object.month}/{datetime_object.day}/{datetime_object.year} {pretty_time}"
 			
 			# Only keep session if local month and year match selected
-			if datetime_object.month == self.month_date.month and datetime_object.year == self.month_date.year:
+			if datetime_object.month == self.month and datetime_object.year == self.year:
 				filtered_session_list.append(session)
 
 		# Replace sessions list
 		self.session_list = filtered_session_list
 
-	def get_session_play_data(self, session_id: str) -> dict:
+	def get_session_play_data(self, session: dict) -> dict:
 		"""
 		Gets basic play data for a session (pitcher names, pitch counts).
 		"""
+		session_id = session["sessionId"]
+
 		# Request
 		url = f"https://dataapi.trackmanbaseball.com/api/v1/data/practice/plays/{session_id}"
 		headers = {
@@ -376,6 +387,10 @@ class Video_Downloader:
 				data_by_pitcher[display_name][play_id] = {
 					"play_data": pitch
 				}
+
+			for pitches in data_by_pitcher.values():
+				for pitch_number, pitch in enumerate(pitches.values(), start=1):
+					pitch["pitch_number"] = pitch_number
 			
 			session_summary = []
 
@@ -391,6 +406,8 @@ class Video_Downloader:
 
 			session_data = {
 				"session_id": session_id,
+				"date_object": session["gameDateLocalObject"],
+				"date_pretty": session["gameDateLocalPretty"],
 				"session_summary": session_summary,
 				"has_ball_data": False,
 				"has_video_data": False,
@@ -420,7 +437,7 @@ class Video_Downloader:
 
 			# Get play data
 			for session in self.session_list:
-				self.session_data.append(self.get_session_play_data(session["sessionId"]))
+				self.session_data.append(self.get_session_play_data(session))
 
 	def print_session_list(self) -> None:
 		"""
@@ -430,17 +447,17 @@ class Video_Downloader:
 		print(format_text("Sessions".upper(), "program_header"))
 
 		# No sessions found
-		if len(self.session_list) < 1:
+		if not self.session_data:
 			print(format_text("No sessions found.", "error_message"))
 
 		# Sessions found
-		for session_number, session in enumerate(self.session_list, start=1):
-			pitcher_list = ", ".join(pitcher for pitcher in self.session_data[session_number - 1]["session_summary"])
+		for session_number, session in enumerate(self.session_data, start=1):
+			pitcher_list = ", ".join(pitcher for pitcher in session["session_summary"])
 
 			print_option(
 				session_number,
 				"".join([
-					format_text(f"{session["gameDateLocalPretty"]} (", "program_text"),
+					format_text(f"{session["date_pretty"]} (", "program_text"),
 					pitcher_list,
 					format_text(")", "program_text")
 				])
@@ -475,7 +492,7 @@ class Video_Downloader:
 		
 		print(
 			format_text(f"Retrieving {text} for", "program_text"),
-			format_text(f"{self.session_list[self.session_number]["gameDateLocalPretty"]}", "user_input"),
+			format_text(f"{self.current_session_data["date_pretty"]}", "user_input"),
 			format_text("session...", "program_text")
 		)
 		print()
@@ -487,21 +504,21 @@ class Video_Downloader:
 			response_data = response.json()
 
 			# Restructured data
-			organized_pitches = {}
+			organized_data = {}
 
 			match data_type:
 				case "ball_data":
 					for pitch in response_data:
 						play_id = pitch["playId"]
-						organized_pitches[play_id] = pitch["pitch"]
+						organized_data[play_id] = pitch["pitch"]
 
 				case "video_data":
-					for pitch in response_data:
-						play_id = pitch["playId"]
+					for video in response_data:
+						play_id = video["playId"]
 
-						camera_name = pitch.get("cameraName") or ""
-						camera_type = pitch.get("cameraType") or ""
-						camera_target = pitch.get("cameraTarget") or ""
+						camera_name = video.get("cameraName") or ""
+						camera_type = video.get("cameraType") or ""
+						camera_target = video.get("cameraTarget") or ""
 
 						video_name = []
 
@@ -521,11 +538,11 @@ class Video_Downloader:
 
 						# Camera angle
 						if camera_target:
-							video_name.append(format_text(f"({camera_target})"))
+							video_name.append(f"({camera_target})")
 
-						pitch["video_name"] = format_text(" ".join(video_name), "program_text")
+						video["video_name"] = " ".join(video_name)
 
-						organized_pitches.setdefault(play_id, []).append(pitch)
+						organized_data.setdefault(play_id, []).append(video)
 
 			# No data
 			default_value = [] if data_type == "video_data" else None
@@ -533,7 +550,7 @@ class Video_Downloader:
 			# Added to existing data
 			for pitches in self.current_session_data["data"].values():
 				for play_id, data in pitches.items():
-					data[data_type] = organized_pitches.get(play_id, default_value)
+					data[data_type] = organized_data.get(play_id, default_value)
 
 			# Update status (prevent repulling)
 			self.current_session_data[f"has_{data_type}"] = True
@@ -545,7 +562,7 @@ class Video_Downloader:
 		"""
 		print(
 			format_text("Getting pitchers for", "program_text"),
-			format_text(f"{self.session_list[self.session_number]["gameDateLocalPretty"]}", "user_input"),
+			format_text(f"{self.current_session_data["date_pretty"]}", "user_input"),
 			format_text("session...", "program_text")
 		)
 		print()
@@ -563,6 +580,109 @@ class Video_Downloader:
 
 		print()
 
+	# Pitch list
+	def format_pitch_info(self, pitch: dict) -> dict:
+		"""
+		Formats pitch metrics in a way that handles missing fields and
+		rounding.
+		"""
+		# Data
+		play_data = pitch.get("play_data") or {}
+		ball_data = pitch.get("ball_data") or {}
+				
+		# Values
+		pitch_type = play_data.get("pitchTag", {}).get("taggedPitchType") or "Unknown"
+		velo = ball_data.get("release", {}).get("relSpeed")
+		ivb = ball_data.get("trajectory", {}).get("inducedVertBreak")
+		hb = ball_data.get("trajectory", {}).get("horzBreak")
+		spin = ball_data.get("release", {}).get("spinRate")
+
+		# Formatted values
+		velo = f"{velo:.1f}" if velo is not None else "???"
+		ivb = f"{ivb:.1f}\"" if ivb is not None else "???"
+		hb = f"{hb:.1f}\"" if hb is not None else "???"
+		spin = f"{spin:.0f}" if spin is not None else "???"
+
+		pitch_info = {
+			"pitch_type": pitch_type,
+			"velocity": f"{velo} MPH",
+			"induced_vertical_break": f"{ivb} IVB",
+			"horizontal_break": f"{hb} HB",
+			"spin_rate": f"{spin} RPM"
+		}
+
+		return pitch_info
+
+	def print_pitch_list(self) -> None:
+		"""
+		Prints list of pitches thrown by an individual pitcher, plus
+		their metrics and any attached videos.
+		"""
+		print(
+			format_text("Retrieving pitches for", "program_text"),
+			format_text(f"{self.pitcher_name}", "user_input") +
+			format_text("...", "program_text")
+		)
+		print()
+
+		print(
+			format_text(f"{self.pitcher_name}'s".upper(), "user_input"),
+			format_text("Pitches".upper(), "program_header")
+		)
+
+		for pitch in self.current_pitcher_data.values():
+			# Data
+			video_data = pitch.get("video_data") or []
+
+			# Values
+			pitch_info = self.format_pitch_info(pitch)
+
+			# Output
+			print_option(
+				pitch["pitch_number"],
+				" ".join([
+					format_text(f"{pitch_info["pitch_type"]}:", "program_alt_text"),
+					format_text(pitch_info["velocity"]),
+					format_text(pitch_info["induced_vertical_break"]),
+					format_text(pitch_info["horizontal_break"]),
+					format_text(pitch_info["spin_rate"])
+				])
+			)
+
+			# Videos
+			if video_data:
+				for video_number, video in enumerate(video_data, start=1):
+					print_option(
+						video_number,
+						format_text(video["video_name"], "program_text"),
+						indent=True
+					)
+
+				additional_option_number = len(video_data) + 1
+
+				if len(video_data) > 1:
+					print_option(
+						additional_option_number,
+						format_text("Download all videos for this pitch", "program_text"),
+						indent=True
+					)
+
+		print()
+
+	def print_video_list(self) -> None:
+		"""
+		Prints list of videos of a specific pitch.
+		"""
+		print(format_text("Videos".upper(), "program_header"))
+
+		for video_number, video in enumerate(self.pitch["video_data"], start=1):
+			print_option(
+				video_number,
+				format_text(video["video_name"], "program_text")
+			)
+		print()
+	
+	# Videos
 	def get_videos(self, session_id: str) -> None:
 		"""
 		Gets location of videos for a session.
@@ -602,97 +722,139 @@ class Video_Downloader:
 
 		return url
 
-	# unfinished
-	def download_video(self) -> None:
-		pass
+	def download_video(
+		self,
+		url: str,
+		pitcher_name: str,
+		file_name: str
+	) -> None:
+		"""
+		Downloads video from URL.
+		"""
+		# Folder
+		session_date = self.current_session_data["date_object"].strftime("%Y-%m-%d")
+		folder_path = Path("Videos") / session_date / pitcher_name
+		folder_path.mkdir(parents=True, exist_ok=True)
 
-	# Pitch list
-	def print_pitch_list(self) -> None:
-		"""
-		Prints list of pitches thrown by an individual pitcher, plus
-		their metrics and any attached videos.
-		"""
-		self.pitcher_name = list(self.current_session_data["data"].keys())[self.pitcher_number]
-		self.current_pitcher_data = self.current_session_data["data"][self.pitcher_name]
+		# File
+		file_path = folder_path / f"{file_name}.mov"
+
+		if file_path.exists():
+			print(
+				format_text(file_path, "user_input"),
+				format_text("already exists...", "program_text")
+			)
+			print()
+			return
 
 		print(
-			format_text("Retrieving pitches for", "program_text"),
-			format_text(f"{self.pitcher_name}", "user_input") +
+			format_text("Downloading", "program_text"),
+			format_text(file_path, "user_input") +
 			format_text("...", "program_text")
 		)
-		print()
 
-		print(format_text("Pitches".upper(), "program_header"))
+		# Request
+		with requests.get(url, stream=True) as response:
+			# Success
+			if response.status_code == 200:
+				with file_path.open("wb") as file:
+					for chunk in response.iter_content(chunk_size=8192):
+						file.write(chunk)
 
-		for pitch_number, pitch in enumerate(self.current_pitcher_data.values(), start=1):
-			# Data
-			play_data = pitch.get("play_data") or {}
-			ball_data = pitch.get("ball_data") or {}
-			video_data = pitch.get("video_data") or []
+			else:
+				print(
+					format_text("Failed to download", "error_message"),
+					format_text(file_path, "user_input") +
+					format_text(".", "error_message")
+				)
 
-			# Values
-			pitch_type = play_data.get("pitchTag", {}).get("taggedPitchType") or "Unknown"
-			velo = ball_data.get("release", {}).get("relSpeed")
-			ivb = ball_data.get("trajectory", {}).get("inducedVertBreak")
-			hb = ball_data.get("trajectory", {}).get("horzBreak")
-			spin = ball_data.get("release", {}).get("spinRate")
-
-			# Formatted values
-			velo = f"{velo:.1f}" if velo is not None else "???"
-			ivb = f"{ivb:.1f}\"" if ivb is not None else "???"
-			hb = f"{hb:.1f}\"" if hb is not None else "???"
-			spin = f"{spin:.0f}" if spin is not None else "???"
-
-			# Output
-			print_option(
-				pitch_number,
-				" ".join([
-					format_text(f"{pitch_type}:", "program_alt_text"), # Pitch type
-					format_text(f"{velo} MPH"), # Velocity
-					format_text(f"{ivb} IVB"), # Induced vertical break
-					format_text(f"{hb} HB"), # Horizontal break
-					format_text(f"{spin} RPM"), # Spin rate
-				])
-			)
-
-			# Videos
-			if video_data:
-				for video_number, video in enumerate(video_data, start=1):
-					print_option(
-						video_number,
-						video["video_name"],
-						indent=True
-					)
-
-				additional_option_number = len(video_data) + 1
-
-				if len(video_data) > 1:
-					print_option(
-						additional_option_number,
-						format_text("Download all videos for this pitch", "program_text"),
-						indent=True
-					)
-
-		print()
-
-	def print_video_list(self) -> None:
+	def format_file_name(
+		self,
+		pitch: dict,
+		video: dict
+	) -> str:
 		"""
-		Prints list of videos of a specific pitch.
+		Creates video file name based on pitch data.
 		"""
-		play_id = list(self.current_pitcher_data.keys())[self.pitch_number]
-		self.videos = self.current_pitcher_data[play_id]["video_data"]
+		pitch_info = self.format_pitch_info(pitch)
+		file_name = f"{pitch["pitch_number"]:02d}. {pitch_info["pitch_type"]} - {pitch_info["velocity"]} {pitch_info["induced_vertical_break"]} {pitch_info["horizontal_break"]} {pitch_info["spin_rate"]} ({video["video_name"]})"
 
-		print(format_text("Videos".upper(), "program_header"))
+		# Replace question marks, slashes
+		cleaned_file_name = file_name.replace("???", "Unknown")
+		cleaned_file_name = cleaned_file_name.replace("/", "-") # yay windows
 
-		for video_number, video in enumerate(self.videos, start=1):
-			print_option(
-				video_number,
-				video["video_name"]
-			)
-		print()
-	
+		# Remove quotation marks
+		cleaned_file_name = re.sub(r'"', "", cleaned_file_name)
+
+		return cleaned_file_name
+
+	def download_pitch_videos(
+		self,
+		pitcher_name: str,
+		pitch: dict,
+		video_filter: Literal[
+			"iPhone",
+			"Edgertronic",
+		] | None = None
+	) -> None:
+		"""
+		Downloads all* available video clips of a single pitch.
+
+		* can filter by clip type to only download Edgertronic or
+		iPhone/iPad.
+		"""
+		for video in pitch.get("video_data") or []:
+			video_type = video.get("cameraType")
+
+			# Filter / skip
+			if video_filter is not None and video_filter != video_type:
+				continue
+
+			url = self.get_video_url(video)
+			file_name = self.format_file_name(pitch, video)
+			
+			self.download_video(url, pitcher_name, file_name)
+
+	def download_pitcher_videos(
+		self,
+		pitcher_name: str,
+		pitcher_data: dict,
+		video_filter: Literal[
+			"iPhone",
+			"Edgertronic",
+		] | None = None
+	) -> None:
+		"""
+		Downloads all* available video clips for a single pitcher.
+
+		* can filter by clip type to only download Edgertronic or
+		iPhone/iPad.
+		"""
+		for pitch in pitcher_data.values():
+			self.download_pitch_videos(pitcher_name, pitch, video_filter)
+
+	def download_session_videos(
+		self,
+		video_filter: Literal[
+			"iPhone",
+			"Edgertronic",
+		] | None = None
+	) -> None:
+		"""
+		Downloads all* video clips within a session.
+
+		* can filter by clip type to only download Edgertronic or
+		iPhone/iPad.
+		"""
+		for pitcher_name, pitcher_data in self.current_session_data["data"].items():
+			self.download_pitcher_videos(pitcher_name, pitcher_data, video_filter)
+
 	# Navigation
-	def get_valid_number_input(self, max_number: int | None, input_text: str = "default") -> None:
+	def get_valid_number_input(
+		self,
+		max_number: int | None,
+		input_text: str = "default"
+	) -> int:
 		"""
 		Gets an integer between 1 and the provided number.
 		"""
@@ -786,11 +948,13 @@ class Video_Downloader:
 		# Input
 		response = self.get_valid_number_input(additional_option_number + 1)
 
+		# Change month/year
 		if response == additional_option_number:
 			self.set_session_search_range()
 			self.prepare_session_list()
 			return
 
+		# Quit
 		elif response == additional_option_number + 1:
 			print(format_text("Quitting...", "error_message"))
 			print()
@@ -800,9 +964,11 @@ class Video_Downloader:
 
 		# Enter specific session
 		self.use_pitcher_list_menu = True
-		self.session_number = response - 1
 
-		self.current_session_data = self.session_data[self.session_number]
+		session_number = response - 1
+
+		# For later
+		self.current_session_data = self.session_data[session_number]
 
 		data_types = ["ball_data", "video_data"]
 
@@ -811,7 +977,8 @@ class Video_Downloader:
 			if not self.current_session_data[f"has_{data_type}"]:
 				self.get_additional_session_data(self.current_session_data["session_id"], data_type)
 
-	# unfinished
+		self.get_videos(self.current_session_data["session_id"])
+
 	def print_pitcher_menu(self) -> None:
 		"""
 		Prints and runs interactive menu for navigating pitchers for an
@@ -822,37 +989,67 @@ class Video_Downloader:
 
 		print(format_text("Additional Options".upper(), "program_header"))
 
-		# Download all
+		# Download iPhone/iPad video clips
 		print_option(
 			additional_option_number,
+			format_text("Download all iPhone/iPad videos for this session", "program_text")
+		)
+
+		# Download Edgertronic video clips
+		print_option(
+			additional_option_number + 1,
+			format_text("Download all Edgertronic videos for this session", "program_text")
+		)
+
+		# Download all video clips
+		print_option(
+			additional_option_number + 2,
 			format_text("Download all videos for this session", "program_text")
 		)
 
-		# Go back
+		# Go back to previous menu
 		print_option(
-			additional_option_number + 1,
+			additional_option_number + 3,
 			format_text("Go back to list of sessions", "program_text")
 		)
 
 		print()
 
 		# Input
-		response = self.get_valid_number_input(additional_option_number + 1)
+		response = self.get_valid_number_input(additional_option_number + 3)
 
+		# Download iPhone/iPad video clips
 		if response == additional_option_number:
+			self.download_session_videos("iPhone")
+			print()
 			return
 
+		# Download Edgertronic video clips
 		elif response == additional_option_number + 1:
+			self.download_session_videos("Edgertronic")
+			print()
+			return
+
+		# Download all video clips
+		elif response == additional_option_number + 2:
+			self.download_session_videos()
+			print()
+			return
+
+		# Go back to previous menu
+		elif response == additional_option_number + 3:
 			self.use_pitcher_list_menu = False
 			return
 
 		# Enter specific pitcher
 		self.use_pitch_list_menu = True
-		self.pitcher_number = response - 1
 
-		self.get_videos(self.current_session_data["session_id"])
+		pitcher_number = response - 1
 
-	# unfinished
+		# For later
+		self.pitcher_name = list(self.current_session_data["data"].keys())[pitcher_number]
+		self.current_pitcher_data = self.current_session_data["data"][self.pitcher_name]
+
 	def print_pitch_menu(self) -> None:
 		"""
 		Prints and runs interactive menu for navigating pitches for an
@@ -863,15 +1060,27 @@ class Video_Downloader:
 
 		print(format_text("Additional Options".upper(), "program_header"))
 
-		# Download all
+		# Download iPhone/iPad video clips
 		print_option(
 			additional_option_number,
+			format_text("Download all iPhone/iPad videos for this pitcher", "program_text")
+		)
+
+		# Download Edgertronic video clips
+		print_option(
+			additional_option_number + 1,
+			format_text("Download all Edgertronic videos for this pitcher", "program_text")
+		)
+
+		# Download all video clips
+		print_option(
+			additional_option_number + 2,
 			format_text("Download all videos for this pitcher", "program_text")
 		)
 
-		# Go back
+		# Go back to previous menu
 		print_option(
-			additional_option_number + 1,
+			additional_option_number + 3,
 			format_text("Go back to list of pitchers", "program_text")
 		)
 
@@ -879,20 +1088,46 @@ class Video_Downloader:
 
 		# Input
 		response = self.get_valid_number_input(
-			additional_option_number + 1,
+			additional_option_number + 3,
 			format_text("Enter a pitch number to select a video clip to download: ", "program_text")
 		)
 
+		# Download iPhone/iPad video clips
 		if response == additional_option_number:
+			self.download_pitcher_videos(self.pitcher_name, self.current_pitcher_data, "iPhone")
+			print()
 			return
 
+		# Download Edgertronic video clips
 		elif response == additional_option_number + 1:
+			self.download_pitcher_videos(self.pitcher_name, self.current_pitcher_data, "Edgertronic")
+			print()
+			return
+
+		# Download all video clips
+		if response == additional_option_number + 2:
+			self.download_pitcher_videos(self.pitcher_name, self.current_pitcher_data)
+			print()
+			return
+
+		# Go back to previous menu
+		elif response == additional_option_number + 3:
 			self.use_pitch_list_menu = False
 			return
 
 		# Enter specific pitch
+		pitch_number = response - 1
+		play_id = list(self.current_pitcher_data.keys())[pitch_number]
+
+		# For later
+		self.pitch = self.current_pitcher_data[play_id]
+
+		if not self.pitch.get("video_data"):
+			print(format_text("No video available for this pitch.", "error_message"))
+			print()
+			return
+
 		self.use_video_list_menu = True
-		self.pitch_number = response - 1
 
 	def print_video_menu(self) -> None:
 		"""
@@ -900,36 +1135,72 @@ class Video_Downloader:
 		clips for a pitch.
 		"""
 		# Menu
-		additional_option_number = len(self.videos) + 1
+		additional_option_number = len(self.pitch["video_data"]) + 1
 
 		# Menu
 		print(format_text("Additional Options".upper(), "program_header"))
 
-		# Download all
+		# Download iPhone/iPad video clips
 		print_option(
 			additional_option_number,
+			format_text("Download all iPhone/iPad videos for this pitch", "program_text")
+		)
+
+		# Download Edgertronic video clips
+		print_option(
+			additional_option_number + 1,
+			format_text("Download all Edgertronic videos for this pitch", "program_text")
+		)
+
+		# Download all video clips
+		print_option(
+			additional_option_number + 2,
 			format_text("Download all videos for this pitch", "program_text")
 		)
 
-		# Go back
+		# Go back to previous menu
 		print_option(
-			additional_option_number + 1,
+			additional_option_number + 3,
 			format_text("Go back to list of pitches", "program_text")
 		)
 
+		print()
+
 		# Input
-		response = self.get_valid_number_input(additional_option_number + 1)
+		response = self.get_valid_number_input(additional_option_number + 3)
 		video_number = response - 1
 
+		# Download iPhone/iPad video clips
 		if response == additional_option_number:
+			self.download_pitch_videos(self.pitcher_name, self.pitch, "iPhone")
+			print()
 			return
 
+		# Download Edgertronic video clips
 		elif response == additional_option_number + 1:
+			self.download_pitch_videos(self.pitcher_name, self.pitch, "Edgertronic")
+			print()
+			return
+
+		# Download all video clips
+		elif response == additional_option_number + 2:
+			self.download_pitch_videos(self.pitcher_name, self.pitch)
+			print()
+			return
+
+		# Go back to previous menu
+		elif response == additional_option_number + 3:
 			self.use_video_list_menu = False
 			return
 
-		print(self.get_video_url(self.videos[video_number]))
+		# Download specific video
+		video = self.pitch["video_data"][video_number]
+		url = self.get_video_url(video)
+		file_name = self.format_file_name(self.pitch, video)
 
+		self.download_video(url, self.pitcher_name, file_name)
+		print()
+		
 	# Everything
 	def run(self) -> None:
 		"""
@@ -969,5 +1240,5 @@ class Video_Downloader:
 						self.print_video_list()
 						self.print_video_menu()
 
-vid_dl = Video_Downloader()
+vid_dl = VideoDownloader()
 vid_dl.run()
