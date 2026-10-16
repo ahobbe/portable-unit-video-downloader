@@ -2,6 +2,7 @@
 from typing import Literal, TypedDict, Any, NotRequired # noqa: I001
 import sys
 from collections import defaultdict
+from collections.abc import Iterator
 
 # Credentials
 import os
@@ -14,6 +15,9 @@ import requests
 # Date stuff
 from datetime import datetime, timedelta, UTC
 import calendar
+
+# Progress bars
+from tqdm import tqdm
 
 # idk
 import re
@@ -135,6 +139,8 @@ class DataAPIClient:
 	https://support.trackmanbaseball.com/hc/en-us/articles/5089419125403-Data-Data-API-Introduction
 	"""
 	# Setup
+	REQUEST_TIMEOUT = (15, 30)
+
 	def get_access_token(
 		self,
 		identifier: str,
@@ -155,12 +161,17 @@ class DataAPIClient:
 		}
 
 		# Make request
-		response = requests.post(url, headers=headers, data=data)
+		try:
+			response = requests.post(url, headers=headers, data=data, timeout=self.REQUEST_TIMEOUT)
 
 		# Failure
-		if response.status_code != 200:
-			raise AuthenticationError("Authentication failed.")
+		except requests.exceptions.RequestException as error:
+			raise AuthenticationError("Authentication failed.") from error
 
+		if response.status_code != 200:
+			raise AuthenticationError("Authentication failed.") 
+
+		# Success
 		response_data = response.json()
 		self.access_token = response_data["access_token"]
 
@@ -190,14 +201,18 @@ class DataAPIClient:
 		}
 
 		# Make request
-		response = requests.post(url, headers=headers, json=data)
+		try:
+			response = requests.post(url, headers=headers, json=data, timeout=self.REQUEST_TIMEOUT)
+
+		# Failure
+		except requests.exceptions.RequestException as error:
+			raise SessionDiscoveryError("Failed to pull sessions.") from error
+
+		if response.status_code != 200:
+			raise SessionDiscoveryError("Failed to pull sessions.")
 
 		# Success
-		if response.status_code == 200:
-			return response.json()
-		
-		# Failure
-		raise SessionDiscoveryError("Failed to pull sessions.")
+		return response.json()
 	
 	@staticmethod
 	def _filter_sessions(
@@ -232,7 +247,7 @@ class DataAPIClient:
 
 		return filtered_session_list
 	
-	def _get_session_play_data(self, session: dict[str, Any]) -> SessionData:
+	def get_session_play_data(self, session: dict[str, Any]) -> SessionData:
 		"""
 		Gets basic play data for a session (pitcher names, pitch counts).
 		"""
@@ -244,9 +259,14 @@ class DataAPIClient:
 			"Authorization": f"Bearer {self.access_token}"
 		}
 
-		response = requests.get(url, headers=headers)
+		# Make request
+		try:
+			response = requests.get(url, headers=headers, timeout=self.REQUEST_TIMEOUT)
 
 		# Failure
+		except requests.exceptions.RequestException as error:
+			raise SessionDataError(f"Failed to pull play data for session on {session["gameDateLocalPretty"]}.") from error
+
 		if response.status_code != 200:
 			raise SessionDataError(f"Failed to pull play data for session on {session["gameDateLocalPretty"]}.")
 
@@ -305,13 +325,13 @@ class DataAPIClient:
 
 		return session_data
 	
-	def get_sessions_in_month(
+	def discover_sessions_in_month(
 		self,
 		month: int,
 		year: int
-	) -> tuple[list[SessionData], list[str]]:
+	) -> list[dict[str, Any]]:
 		"""
-		Gets all sessions within a specific month, and their basic data.
+		Gets all pitching practice sessions within a specific month.
 		"""
 		# Input as date
 		selected_date = datetime(year, month, 12) # 12 of selected month
@@ -354,15 +374,25 @@ class DataAPIClient:
 		))
 
 		# Ensure sessions are within month
-		filtered_sessions = self._filter_sessions(sessions, selected_date)
+		return self._filter_sessions(sessions, selected_date)
+
+	def get_sessions_in_month(
+		self,
+		month: int,
+		year: int
+	) -> tuple[list[SessionData], list[str]]:
+		"""
+		Gets all sessions within a specific month, and their basic data.
+		"""
+		sessions = self.discover_sessions_in_month(month, year)
 
 		# Get more thorough data for sessions
 		session_data = []
 		failed_sessions = []
 
-		for session in filtered_sessions:
+		for session in sessions:
 			try:
-				session_data.append(self._get_session_play_data(session))
+				session_data.append(self.get_session_play_data(session))
 			
 			except SessionDataError:
 				failed_sessions.append(session["gameDateLocalPretty"])
@@ -397,9 +427,13 @@ class DataAPIClient:
 		}
 
 		# Make request
-		response = requests.get(url, headers=headers)
+		try:
+			response = requests.get(url, headers=headers, timeout=self.REQUEST_TIMEOUT)
 
 		# Failure
+		except requests.exceptions.RequestException as error:
+			raise SessionDataError(f"Failed to pull {text} for session on {session["date_pretty"]}") from error
+
 		if response.status_code != 200:
 			raise SessionDataError(f"Failed to pull {text} for session on {session["date_pretty"]}")
 
@@ -512,7 +546,7 @@ class DataAPIClient:
 
 		return cleaned_file_name
 
-	def _get_video_url_parts(self, session_id: str) -> dict[str, dict[str, str]]:
+	def get_video_url_parts(self, session_id: str) -> dict[str, dict[str, str]]:
 		"""
 		Gets base video URLs and SAS tokens for session.
 		"""
@@ -523,9 +557,13 @@ class DataAPIClient:
 		}
 
 		# Make request
-		response = requests.get(url, headers=headers)
+		try:
+			response = requests.get(url, headers=headers, timeout=self.REQUEST_TIMEOUT)
 
 		# Failure
+		except requests.exceptions.RequestException as error:
+			raise SessionDataError("Failed to get links to video clips.") from error
+
 		if response.status_code != 200:
 			raise SessionDataError("Failed to get links to video clips.")
 
@@ -557,6 +595,57 @@ class DataAPIClient:
 
 		return f"{url_parts["url"]}{video["playId"]}/{video_type}/{video["videoClipId"]}.mov{url_parts["token"]}"
 
+	def stream_video(
+		self,
+		url: str,
+		session: SessionData,
+		pitcher_name: str,
+		file_name: str
+	) -> Iterator[tuple[Path, int, int | None]]:
+		"""
+		Streams a video from a URL and yields the progress as it is made.
+		"""
+		# Folder
+		session_date = session["date_object"].strftime("%Y-%m-%d")
+		folder_path = Path("Videos") / session_date / pitcher_name
+		folder_path.mkdir(parents=True, exist_ok=True)
+
+		# File
+		file_path = folder_path / f"{file_name}.mov"
+		file_path_temp = Path(f"{file_path}.part")
+
+		# Already downloaded
+		if file_path.exists():
+			raise VideoDownloadError("Video already exists. Skipping download.", file_path)
+
+		# Request
+		try:
+			with requests.get(url, stream=True, timeout=self.REQUEST_TIMEOUT) as response:
+				# Failure
+				if response.status_code != 200:
+					raise VideoDownloadError("Failed to download video.", file_path)
+
+				# Success
+				file_size = int(response.headers.get("content-length", 0)) or None
+
+				with file_path_temp.open("wb") as file:
+					yield file_path, 0, file_size
+
+					for chunk in response.iter_content(chunk_size=8192):
+						if chunk:
+							file.write(chunk)
+							yield file_path, len(chunk), file_size
+
+				file_path_temp.replace(file_path)
+
+		except (requests.exceptions.RequestException, KeyboardInterrupt) as error: # Request failed or user bailed
+			file_path.unlink(missing_ok=True) # Don't keep failed file
+
+			if isinstance(error, KeyboardInterrupt): # Ctrl + C
+				raise
+
+			raise VideoDownloadError("Failed to download video.", file_path) from error
+
 	def download_video(
 		self,
 		url: str,
@@ -567,30 +656,47 @@ class DataAPIClient:
 		"""
 		Downloads a video from a URL and returns the path to it.
 		"""
-		# Folder
-		session_date = session["date_object"].strftime("%Y-%m-%d")
-		folder_path = Path("Videos") / session_date / pitcher_name
-		folder_path.mkdir(parents=True, exist_ok=True)
+		file_path = None
 
-		# File
-		file_path = folder_path / f"{file_name}.mov"
+		for file_path, _, _ in self.stream_video(url, session, pitcher_name, file_name):
+			pass
 
-		# Already downloaded
-		if file_path.exists():
-			raise VideoDownloadError("Video already exists. Skipping download.", file_path)
+		return file_path
 
-		# Request
-		with requests.get(url, stream=True) as response:
-			# Success
-			if response.status_code == 200:
-				with file_path.open("wb") as file:
-					for chunk in response.iter_content(chunk_size=8192):
-						file.write(chunk)
+	def _prepare_pitch_video(
+		self,
+		session: SessionData,
+		pitch: PitchData,
+		video: dict[str, Any],
+		video_urls: dict[str, dict[str, str]] | None = None
+	) -> tuple[str, str]:
+		"""
+		Assembles the download URL and formats the file name for a pitch
+		video.
+		"""
+		if video_urls is None:
+			video_urls = self.get_video_url_parts(session["session_id"])
 
-				return file_path
+		url = self._get_video_url(video, video_urls)
+		file_name = self._format_file_name(pitch, video)
 
-			# Failure
-			raise VideoDownloadError("Failed to download video.", file_path)
+		return url, file_name
+
+	def stream_pitch_video(
+		self,
+		session: SessionData,
+		pitcher_name: str,
+		pitch: PitchData,
+		video: dict[str, Any],
+		video_urls: dict[str, dict[str, str]] | None = None
+	) -> Iterator[tuple[Path, int, int | None]]:
+		"""
+		Streams a single video clip for a pitch and yields the progress
+		as it is made.
+		"""
+		url, file_name = self._prepare_pitch_video(session, pitch, video, video_urls)
+
+		yield from self.stream_video(url, session, pitcher_name, file_name)
 
 	def download_pitch_video(
 		self,
@@ -604,11 +710,7 @@ class DataAPIClient:
 		Downloads a single video clip for a pitch and returns the path
 		to it.
 		"""
-		if video_urls is None:
-			video_urls = self._get_video_url_parts(session["session_id"])
-		
-		url = self._get_video_url(video, video_urls)
-		file_name = self._format_file_name(pitch, video)
+		url, file_name = self._prepare_pitch_video(session, pitch, video, video_urls)
 
 		return self.download_video(url, session, pitcher_name, file_name)
 
@@ -632,7 +734,7 @@ class DataAPIClient:
 		iPhone/iPad videos.
 		"""
 		if video_urls is None:
-			video_urls = self._get_video_url_parts(session["session_id"])
+			video_urls = self.get_video_url_parts(session["session_id"])
 
 		download_results = []
 
@@ -672,7 +774,7 @@ class DataAPIClient:
 		iPhone/iPad videos.
 		"""
 		if video_urls is None:
-			video_urls = self._get_video_url_parts(session["session_id"])
+			video_urls = self.get_video_url_parts(session["session_id"])
 		
 		download_results = []
 
@@ -698,7 +800,7 @@ class DataAPIClient:
 		* can filter by clip type to only download Edgertronic or
 		iPhone/iPad videos.
 		"""
-		video_urls = self._get_video_url_parts(session["session_id"])
+		video_urls = self.get_video_url_parts(session["session_id"])
 		
 		download_results = []
 
@@ -714,6 +816,13 @@ class DataAPITextInterface:
 	Text interface for interacting with DataAPIClient.
 	"""
 	# Formatting
+	@staticmethod
+	def _clear_terminal() -> None:
+		"""
+		Clears the text in the terminal.
+		"""
+		os.system("cls" if os.name == "nt" else "clear")
+
 	@staticmethod
 	def _format_text(
 		text: str = "",
@@ -784,6 +893,42 @@ class DataAPITextInterface:
 			)
 
 		print()
+
+	PROGRESS_BAR_FORMAT = "".join([
+		_format_text("{desc}: ", "program_text", clear_formatting_after=False),
+		_format_text("{percentage:3.0f}%", "user_input", clear_formatting_after=False),
+		_format_text("|", "program_text", clear_formatting_after=False),
+		"{bar}",
+		_format_text("| ", "program_text", clear_formatting_after=False),
+		_format_text("{n_fmt}/{total_fmt}", "user_input", clear_formatting_after=False),
+		_format_text(" [{elapsed}<{remaining}, ", "program_text", clear_formatting_after=False),
+		_format_text("{rate_fmt}", "user_input", clear_formatting_after=False),
+		_format_text("]", "program_text")			
+	])
+
+	PITCH_PROGRESS_BAR_FORMAT = "".join([
+		_format_text("{desc}: ", "program_alt_text", clear_formatting_after=False),
+		_format_text("{percentage:3.0f}%", "user_input", clear_formatting_after=False),
+		_format_text("|", "program_text", clear_formatting_after=False),
+		"{bar}",
+		_format_text("| ", "program_text", clear_formatting_after=False),
+		_format_text("{n_fmt}/{total_fmt}", "user_input", clear_formatting_after=False),
+		_format_text(" [{elapsed}<{remaining}, ", "program_text", clear_formatting_after=False),
+		_format_text("{rate_fmt}", "user_input", clear_formatting_after=False),
+		_format_text("]", "program_text")			
+	])
+
+	@staticmethod
+	def _shorten_file_name(text: str, max_length: int = 42) -> str:
+		"""
+		Truncates text if it is beyond the set max length.
+		"""
+		# Short enough
+		if len(text) <= max_length:
+			return text
+
+		# Shortened
+		return f"{text[:max_length - 3]}..."
 
 	# Setup
 	def _print_header(self) -> None:
@@ -887,17 +1032,34 @@ class DataAPITextInterface:
 		"""
 		Loads all sessions within a specific month.
 		"""
-		formatted_month = f"{calendar.month_name[month]} {year}"
+		self.current_month = f"{calendar.month_name[month]} {year}"
 
 		print(
 			self._format_text("Retrieving practice sessions for", "program_text"),
-			self._format_text(formatted_month, "user_input") +
+			self._format_text(self.current_month, "user_input") +
 			self._format_text("...", "program_text")
 		)
 		print()
 
 		try:
-			self.sessions, failed_sessions = self.api.get_sessions_in_month(month, year)
+			session_list = self.api.discover_sessions_in_month(month, year)
+
+			self.sessions = []
+			failed_sessions = []
+
+			for session in tqdm(
+				session_list,
+				desc="Loading sessions",
+				unit="session",
+				colour="cyan",
+				bar_format=self.PROGRESS_BAR_FORMAT,
+				leave=False
+			):
+				try:
+					self.sessions.append(self.api.get_session_play_data(session))
+
+				except SessionDataError:
+					failed_sessions.append(session["gameDateLocalPretty"])
 
 			for session in failed_sessions:
 				print(
@@ -912,7 +1074,7 @@ class DataAPITextInterface:
 		except SessionDiscoveryError:
 			print(
 				self._format_text("Failed to retrieve sessions for", "error_message"),
-				self._format_text(formatted_month, "user_input") +
+				self._format_text(self.current_month, "user_input") +
 				self._format_text(".", "error_message")
 			)
 			print()
@@ -924,7 +1086,10 @@ class DataAPITextInterface:
 		Prints a list containing all of the month's sessions, plus the
 		pitchers that threw in each one.
 		"""
-		print(self._format_text("Sessions".upper(), "program_header"))
+		print(
+			self._format_text(self.current_month.upper(), "user_input"),
+			self._format_text("Sessions".upper(), "program_header")
+		)
 
 		# No sessions found
 		if not self.sessions:
@@ -968,13 +1133,32 @@ class DataAPITextInterface:
 		print()
 
 		data_types = ["ball_data", "video_data"]
+		missing_data = []
+
+		for data_type in data_types:
+			if not session[f"has_{data_type}"]:
+				missing_data.append(data_type)
+
+		# Previously loaded
+		if not missing_data:
+			return True
 
 		# Get ball and video data
 		try:
-			for data_type in data_types:
-				if not session[f"has_{data_type}"]:
-					self.api.get_additional_session_data(session, data_type)
+			with tqdm(
+				missing_data,
+				desc="Loading session data",
+				unit="step",
+				colour="cyan",
+				bar_format=self.PROGRESS_BAR_FORMAT,
+				leave=False
+			) as progress_bar:
+				for data_type in progress_bar:
+					description = "Retrieving ball data" if data_type == "ball_data" else "Retrieving video data"
+					progress_bar.set_description(description)
 
+					self.api.get_additional_session_data(session, data_type)
+					
 			return True
 
 		except SessionDataError as error:
@@ -989,7 +1173,10 @@ class DataAPITextInterface:
 		Prints a list of all pitchers that threw in a session, plus their
 		pitch counts.
 		"""
-		print(self._format_text("Pitchers".upper(), "program_header"))
+		print(
+			self._format_text(session["date_pretty"], "user_input"),
+			self._format_text("Pitchers".upper(), "program_header")
+		)
 
 		for pitcher_number, (display_name, details) in enumerate(session["session_summary"].items(), start=1):
 			self._print_option(
@@ -1097,6 +1284,9 @@ class DataAPITextInterface:
 							self._format_text(".", "error_message")
 						)
 
+					case _:
+						print(self._format_text(result.message, "error_message"))
+
 			else:
 				print(
 					self._format_text("Downloaded", "success_message"),
@@ -1104,8 +1294,50 @@ class DataAPITextInterface:
 					self._format_text(".", "success_message")
 				)
 
+	def _stream_video_with_progress(
+		self,
+		session: SessionData,
+		pitcher_name: str,
+		pitch: PitchData,
+		video: dict[str, Any],
+		video_urls: dict[str, dict[str, str]] | None = None,
+		progress: int = 0
+	) -> Path:
+		"""
+		Streams a video clip, displays a progress bar for it, and returns
+		its file path once complete.
+		"""
+		# Setup
+		progress_bar = None
+		returned_file_path = None
 
-	def _download_video(
+		# Doing it
+		try:
+			for file_path, chunk_size, file_size in self.api.stream_pitch_video(session, pitcher_name, pitch, video, video_urls):
+				returned_file_path = file_path
+
+				if progress_bar is None:
+					progress_bar = tqdm(
+						total=file_size,
+						desc=self._shorten_file_name(file_path.name),
+						unit="B",
+						unit_scale=True,
+						unit_divisor=1024,
+						colour="yellow",
+						bar_format=self.PITCH_PROGRESS_BAR_FORMAT,
+						position=progress,
+						leave=False
+					)
+
+				progress_bar.update(chunk_size)
+
+			return returned_file_path
+
+		finally:
+			if progress_bar is not None:
+				progress_bar.close()
+
+	def _download_video_with_progress(
 		self,
 		session: SessionData,
 		pitcher_name: str,
@@ -1113,10 +1345,10 @@ class DataAPITextInterface:
 		video: dict[str, Any]
 	) -> None:
 		"""
-		Downloads a video clip and prints the result.
+		Downloads a video clip and prints the progress and final result.
 		"""
 		try:
-			file_path = self.api.download_pitch_video(session, pitcher_name, pitch, video)
+			file_path = self._stream_video_with_progress(session, pitcher_name, pitch, video)
 			self._print_download_results([file_path])
 		
 		except VideoDownloadError as error:
@@ -1125,7 +1357,70 @@ class DataAPITextInterface:
 		except SessionDataError as error:
 			print(self._format_text(str(error), "error_message"))
 
-	def _download_pitch_videos(
+	def _prepare_videos_for_download_with_progress(
+		self,
+		pitcher_name: str,
+		pitch: PitchData,
+		video_filter: Literal[
+			"iPhone",
+			"Edgertronic",
+		] | None = None
+	) -> list[tuple[str, PitchData, dict[str, Any]]]:
+		"""
+		Prepares a tuple for each video being downloaded.
+		"""
+		videos = []
+		for video in pitch.get("video_data") or []:
+			# Filter / skip mismatched camera types
+			if video_filter is not None and video_filter != video.get("cameraType"):
+				continue
+
+			videos.append((pitcher_name, pitch, video))
+
+		return videos
+
+	def _download_videos_with_progress(
+		self,
+		session: SessionData,
+		videos: list[tuple[str, PitchData, dict[str, Any]]]
+	) -> None:
+		"""
+		Downloads a list of videos, prints a progress bar for each video
+		and for the whole batch, and the result of each download attempt.
+		"""
+		if not videos:
+			print(self._format_text("No videos found matching this query.", "error_message"))
+			return
+
+		try:
+			video_urls = self.api.get_video_url_parts(session["session_id"])
+
+		except SessionDataError as error:
+			print(self._format_text(str(error), "error_message"))
+			return
+
+		results = []
+
+		for pitcher_name, pitch, video in tqdm(
+			videos,
+			desc="Overall progress",
+			unit="video",
+			colour="cyan",
+			bar_format=self.PROGRESS_BAR_FORMAT,
+			position=0,
+			leave=False
+		):
+			try:
+				file_path = self._stream_video_with_progress(session, pitcher_name, pitch, video, video_urls, progress=1)
+
+				results.append(file_path)
+
+			except VideoDownloadError as error:
+				results.append(error)
+
+		self._print_download_results(results)
+
+	def _download_pitch_videos_with_progress(
 		self,
 		session: SessionData,
 		pitcher_name: str,
@@ -1138,19 +1433,15 @@ class DataAPITextInterface:
 	) -> None:
 		"""
 		Downloads all video clips for a single pitch and prints the
-		result of each download attempt.
+		progress and result of each download attempt.
 		"""
 		# All fix
 		video_filter = None if filter_selection == "All" else filter_selection
 
-		try:
-			results = self.api.download_pitch_videos(session, pitcher_name, pitch, video_filter)
-			self._print_download_results(results)
+		videos = self._prepare_videos_for_download_with_progress(pitcher_name, pitch, video_filter)
+		self._download_videos_with_progress(session, videos)
 
-		except SessionDataError as error:
-			print(self._format_text(str(error), "error_message"))
-
-	def _download_pitcher_videos(
+	def _download_pitcher_videos_with_progress(
 		self,
 		session: SessionData,
 		pitcher_name: str,
@@ -1163,19 +1454,20 @@ class DataAPITextInterface:
 	) -> None:
 		"""
 		Downloads all video clips for a single pitcher and prints the
-		result of each download attempt.
+		progress and result of each download attempt.
 		"""
 		# All fix
 		video_filter = None if filter_selection == "All" else filter_selection
 
-		try:
-			results = self.api.download_pitcher_videos(session, pitcher_name, pitcher_data, video_filter)
-			self._print_download_results(results)
+		videos = []
 
-		except SessionDataError as error:
-			print(self._format_text(str(error), "error_message"))
+		for pitch in pitcher_data.values():
+			pitch_videos = self._prepare_videos_for_download_with_progress(pitcher_name, pitch, video_filter)
+			videos.extend(pitch_videos)
 
-	def _download_session_videos(
+		self._download_videos_with_progress(session, videos)
+
+	def _download_session_videos_with_progress(
 		self,
 		session: SessionData,
 		filter_selection: Literal[
@@ -1185,18 +1477,20 @@ class DataAPITextInterface:
 		]
 	) -> None:
 		"""
-		Downloads all video clips from a session and prints the result of
-		each download attempt.
+		Downloads all video clips from a session and prints the progress
+		and result of each download attempt.
 		"""
 		# All fix
 		video_filter = None if filter_selection == "All" else filter_selection
 
-		try:
-			results = self.api.download_session_videos(session, video_filter)
-			self._print_download_results(results)
+		videos = []
 
-		except SessionDataError as error:
-			print(self._format_text(str(error), "error_message"))
+		for pitcher_name, pitcher_data in session["data"].items():
+			for pitch in pitcher_data.values():
+				pitch_videos = self._prepare_videos_for_download_with_progress(pitcher_name, pitch, video_filter)
+				videos.extend(pitch_videos)
+
+		self._download_videos_with_progress(session, videos)
 
 	# Usage
 	def _get_valid_number_input(
@@ -1295,6 +1589,7 @@ class DataAPITextInterface:
 		# Change month/year
 		if response == additional_option_number:
 			new_month, new_year = self._set_session_search_range()
+			self._clear_terminal()
 			self._load_sessions(new_month, new_year)
 			return
 
@@ -1310,7 +1605,9 @@ class DataAPITextInterface:
 		session = self.sessions[session_number]
 
 		if self._load_pitchers(session):
+			self._clear_terminal()
 			self._run_pitcher_menu(session)
+			self._clear_terminal()
 
 	def _run_pitcher_menu(self, session: SessionData) -> None:
 		"""
@@ -1343,7 +1640,7 @@ class DataAPITextInterface:
 			video_options = dict(enumerate(videos, start=additional_option_number))
 
 			if response in video_options:
-				self._download_session_videos(session, video_options[response])
+				self._download_session_videos_with_progress(session, video_options[response])
 				print()
 				continue
 
@@ -1363,7 +1660,9 @@ class DataAPITextInterface:
 			pitcher_name = list(session["data"].keys())[pitcher_number]
 			pitcher_data = session["data"][pitcher_name]
 
+			self._clear_terminal()
 			self._run_pitch_menu(session, pitcher_name, pitcher_data)
+			self._clear_terminal()
 
 	def _run_pitch_menu(
 		self,
@@ -1404,7 +1703,7 @@ class DataAPITextInterface:
 			video_options = dict(enumerate(videos, start=additional_option_number))
 
 			if response in video_options:
-				self._download_pitcher_videos(session, pitcher_name, pitcher_data, video_options[response])
+				self._download_pitcher_videos_with_progress(session, pitcher_name, pitcher_data, video_options[response])
 				print()
 				continue
 
@@ -1430,7 +1729,9 @@ class DataAPITextInterface:
 				print()
 				continue
 
+			self._clear_terminal()
 			self._run_video_menu(session, pitcher_name, pitch)
+			self._clear_terminal()
 
 	def _run_video_menu(
 		self,
@@ -1468,7 +1769,7 @@ class DataAPITextInterface:
 			video_options = dict(enumerate(videos, start=additional_option_number))
 
 			if response in video_options:
-				self._download_pitch_videos(session, pitcher_name, pitch, video_options[response])
+				self._download_pitch_videos_with_progress(session, pitcher_name, pitch, video_options[response])
 				print()
 				continue
 
@@ -1487,7 +1788,7 @@ class DataAPITextInterface:
 			video_number = response - 1
 			video = pitch["video_data"][video_number]
 
-			self._download_video(session, pitcher_name, pitch, video)
+			self._download_video_with_progress(session, pitcher_name, pitch, video)
 			print()
 
 	def run(self) -> None:
@@ -1495,6 +1796,8 @@ class DataAPITextInterface:
 		Runs the entire text interface/menu.
 		"""
 		try:
+			self._clear_terminal()
+
 			# Welcome
 			self._print_header()
 
@@ -1509,6 +1812,8 @@ class DataAPITextInterface:
 				print()
 				sys.exit(1)
 
+			self._clear_terminal()
+
 			# Start with sessions from this past month
 			current_date = datetime.now()
 
@@ -1519,7 +1824,7 @@ class DataAPITextInterface:
 				self._print_session_list()
 				self._run_session_menu()
 
-		except KeyboardInterrupt:  # Shift + Ctrl + C
+		except KeyboardInterrupt:  # Ctrl + C
 			print()
 			print(self._format_text("Force quit initiated by user. Quitting...", "error_message"))
 
