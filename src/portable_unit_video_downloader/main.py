@@ -7,6 +7,7 @@ from collections.abc import Iterator
 # Credentials
 import os
 from dotenv import load_dotenv, set_key
+import time
 
 # Getting things
 from pathlib import Path
@@ -149,6 +150,10 @@ class DataAPIClient:
 		"""
 		Requests OAuth authentication token using provided credentials.
 		"""
+		# Save credentials
+		self._identifier = identifier
+		self._client_secret = client_secret
+
 		# Request
 		url = "https://login.trackman.com/connect/token"
 		headers = {
@@ -175,6 +180,20 @@ class DataAPIClient:
 		response_data = response.json()
 		self.access_token = response_data["access_token"]
 
+		# Start token renewal timer
+		self._token_renewal_time = time.monotonic() + (55 * 60)
+
+	def _get_auth_header(self) -> dict[str, str]:
+		"""
+		Refreshes Authorization header.
+
+		Requests new token since renewal is not actually an option.
+		"""
+		if time.monotonic() >= self._token_renewal_time:
+			self.get_access_token(self._identifier, self._client_secret)
+
+		return {"Authorization": f"Bearer {self.access_token}"}
+
 	# Sessions
 	def _get_practice_sessions(
 		self,
@@ -190,7 +209,7 @@ class DataAPIClient:
 		# Request
 		url = "https://dataapi.trackmanbaseball.com/api/v1/discovery/practice/sessions"
 		headers = {
-			"Authorization": f"Bearer {self.access_token}",
+			**self._get_auth_header(),
 			"Accept": "text/plain",
 			"Content-Type": "application/json-patch+json"
 		}
@@ -256,7 +275,7 @@ class DataAPIClient:
 		# Request
 		url = f"https://dataapi.trackmanbaseball.com/api/v1/data/practice/plays/{session_id}"
 		headers = {
-			"Authorization": f"Bearer {self.access_token}"
+			**self._get_auth_header()
 		}
 
 		# Make request
@@ -423,7 +442,7 @@ class DataAPIClient:
 				text = "video data"
 		
 		headers = {
-			"Authorization": f"Bearer {self.access_token}"
+			**self._get_auth_header()
 		}
 
 		# Make request
@@ -553,7 +572,7 @@ class DataAPIClient:
 		# Request
 		url = f"https://dataapi.trackmanbaseball.com/api/v1/media/practice/videotokens/{session_id}"
 		headers = {
-			"Authorization": f"Bearer {self.access_token}"
+			**self._get_auth_header()
 		}
 
 		# Make request
@@ -639,7 +658,7 @@ class DataAPIClient:
 				file_path_temp.replace(file_path)
 
 		except (requests.exceptions.RequestException, KeyboardInterrupt) as error: # Request failed or user bailed
-			file_path.unlink(missing_ok=True) # Don't keep failed file
+			file_path_temp.unlink(missing_ok=True) # Don't keep failed file
 
 			if isinstance(error, KeyboardInterrupt): # Ctrl + C
 				raise
@@ -1804,13 +1823,7 @@ class DataAPITextInterface:
 			# Initial setup
 			self.api = DataAPIClient()
 			
-			try:
-				self._authenticate_user()
-
-			except AuthenticationError as error:
-				print(self._format_text(str(error), "error_message"))
-				print()
-				sys.exit(1)
+			self._authenticate_user()
 
 			self._clear_terminal()
 
@@ -1823,6 +1836,12 @@ class DataAPITextInterface:
 			while True:
 				self._print_session_list()
 				self._run_session_menu()
+
+		except AuthenticationError as error:
+			print()
+			print(self._format_text(str(error), "error_message"))
+			print()
+			sys.exit(1)
 
 		except KeyboardInterrupt:  # Ctrl + C
 			print()
