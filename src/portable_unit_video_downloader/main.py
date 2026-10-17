@@ -1,3 +1,6 @@
+# TrackMan is iffy about capitalizing its own M and I wrote it
+# however it was listed (e.g. it was lowercase on the Data API page).
+
 # Code structure
 from typing import Literal, TypedDict, Any, NotRequired # noqa: I001
 import sys
@@ -665,23 +668,6 @@ class DataAPIClient:
 
 			raise VideoDownloadError("Failed to download video.", file_path) from error
 
-	def download_video(
-		self,
-		url: str,
-		session: SessionData,
-		pitcher_name: str,
-		file_name: str
-	) -> Path:
-		"""
-		Downloads a video from a URL and returns the path to it.
-		"""
-		file_path = None
-
-		for file_path, _, _ in self.stream_video(url, session, pitcher_name, file_name):
-			pass
-
-		return file_path
-
 	def _prepare_pitch_video(
 		self,
 		session: SessionData,
@@ -716,6 +702,24 @@ class DataAPIClient:
 		url, file_name = self._prepare_pitch_video(session, pitch, video, video_urls)
 
 		yield from self.stream_video(url, session, pitcher_name, file_name)
+
+	# Unused by this tool, but left for use in imports
+	def download_video(
+		self,
+		url: str,
+		session: SessionData,
+		pitcher_name: str,
+		file_name: str
+	) -> Path:
+		"""
+		Downloads a video from a URL and returns the path to it.
+		"""
+		file_path = None
+
+		for file_path, _, _ in self.stream_video(url, session, pitcher_name, file_name):
+			pass
+
+		return file_path
 
 	def download_pitch_video(
 		self,
@@ -1520,7 +1524,6 @@ class DataAPITextInterface:
 		"""
 		Gets an integer between 1 and the provided number.
 		"""
-		invalid_response = True
 		error_message = self._format_text("Invalid input. Please try again.\n", "error_message")
 
 		if input_text == "default":
@@ -1533,7 +1536,7 @@ class DataAPITextInterface:
 				self._format_text("", "user_input", clear_formatting_after=False)
 			])
 
-		while invalid_response:
+		while True:
 			response = input(input_text)
 
 			# Make sure input is a number
@@ -1714,7 +1717,8 @@ class DataAPITextInterface:
 			# Input
 			response = self._get_valid_number_input(
 				additional_option_number + len(additional_options) - 1,
-				self._format_text("Enter a pitch number to select a video clip to download: ", "program_text")
+				self._format_text("Enter a pitch number to select a video clip to download: ", "program_text"),
+				self._format_text("", "user_input", clear_formatting_after=False)
 			)
 
 			# Download video clips
@@ -1843,7 +1847,7 @@ class DataAPITextInterface:
 			print()
 			sys.exit(1)
 
-		except KeyboardInterrupt:  # Ctrl + C
+		except KeyboardInterrupt: # Ctrl + C
 			print()
 			print(self._format_text("Force quit initiated by user. Quitting...", "error_message"))
 

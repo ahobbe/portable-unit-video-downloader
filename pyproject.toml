@@ -1,11 +1,17 @@
 [project]
 name = "portable-unit-video-downloader"
 version = "0.1.0"
-description = "A Python script for downloading TrackMan B1 portable unit videos using the Trackman Data API."
+description = "A command-line tool for downloading TrackMan B1 (portable unit) videos using the Trackman Data API."
 readme = "README.md"
+license = "Unlicense"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "python-dotenv>=1.2.4",
     "requests>=2.34.2",
     "tqdm>=4.70.1",
 ]
+
+[build-system]
+requires = ["uv_build>=0.9.17,<0.10"]
+build-backend = "uv_build"
